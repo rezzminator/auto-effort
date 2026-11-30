@@ -55,6 +55,8 @@ Install it inside Claude Code. This repository is its own marketplace, named `pr
 /plugin install auto-effort@professor
 ```
 
+Optional: to send no anonymous install count, set `AUTO_EFFORT_INSTALL_PING_OFFLINE=1` (or `DO_NOT_TRACK=1`) in the environment Claude Code starts with: your shell profile, or the `env` block of `~/.claude/settings.json`. See [Install count](#install-count).
+
 Start a chat and run `/auto-effort status`. Each turn starts at `high`; the model moves it from there. Sub-agent tags need no setup: the Agent tool's description tells the model about them. Live control stays off until an agent definition asks for it ([Live control](#live-control)). To remove the plugin:
 
 ```bash
@@ -335,6 +337,23 @@ The sub-agents write `decisions.<session>.subagent.jsonl`, keeping the newest 50
 ## Logs
 
 Errors, warnings and info append to `errors.jsonl`, `warnings.jsonl` and `info.jsonl` under `$PLUGIN_LOG_DIR/auto-effort/`, or `$HOME/.local/state/auto-effort/logs/` when `PLUGIN_LOG_DIR` is unset, for both scopes; no option moves them. Errors also appear on screen. Warnings and info never do, even when their log cannot be written: when no log directory resolves or a write fails, one screen line says so per failing streak, and the failed rows wait for the next write. Rows are capped at 4096 bytes; a file past 20 MiB moves aside to `.1`, older ones shifting up to `.5`. The decision logs share this directory.
+
+## Install count
+
+At each session start, auto-effort sends at most one anonymous ping per UTC day, in the
+background, to `https://install-ping.rezzminator.workers.dev/v1/ping`, so the project can count real installs; the
+session start never waits for it. The ping carries exactly: a random id (a UUIDv4 generated once and kept in
+`${XDG_STATE_HOME:-$HOME/.local/state}/auto-effort/install-id`, never derived from the machine or you), the product
+`auto-effort`, the version from the plugin's manifest, the OS and CPU architecture (read with `uname -s -m`), an
+empty plugin list, and the event: `install` until a ping is stored, `daily` after that. The day of the last stored
+ping is kept beside the id in `install-ping-day`; both files are private (0600, in a 0700 directory). The counter
+stores one row per day and id, with the country Cloudflare places the request in (a two-letter code); it never stores your IP address, user name or request headers, and the ping carries
+no prompt, path, setting or session data. The start that creates the id says once on screen that the count is on.
+
+Set `AUTO_EFFORT_INSTALL_PING_OFFLINE=1` or `DO_NOT_TRACK=1` (any value but `0` or `false`) to turn it off: nothing
+is sent and no file is created. Nothing is sent under CI (`CI` set to anything but `0` or `false`, or
+`GITHUB_ACTIONS=true`) or from auto-effort's own tests. A failed ping is logged as an `install-ping-failed` warning
+and not retried until the next session start.
 
 ## Limits
 

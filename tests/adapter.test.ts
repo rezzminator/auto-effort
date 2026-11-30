@@ -721,10 +721,31 @@ suite('environment options', () => {
     expect(e.logs.filter((line) => line.includes('option'))).toEqual([]);
   });
 
+  it('logs a failed install ping as one warning row per session start off the screen, and still starts', async () => {
+    const e = envEngine({});
+    const read = e.$.env.get;
+    e.$.env.get = async (name: string) => {
+      if (name === 'DO_NOT_TRACK') throw new Error('denied');
+      return read(name);
+    };
+    const error = 'denied';
+    const detail = { step: 'env', endpoint: 'https://install-ping.rezzminator.workers.dev/v1/ping', path: '', error };
+    const row = ['warning', `auto-effort: install ping failed at env: ${error}; nothing is sent until the next session start`, 'installPingStart', detail];
+    const failed = () => e.logged.filter((r) => r.event === 'install-ping-failed').map((r) => [r.level, r.msg, r.where, r.detail]);
+    expect(await e.start()).toEqual({ cwd: '/work' });
+    await vi.waitFor(() => expect(failed()).toEqual([row]));
+    // The next session start of the same plugin load tries again.
+    await e.start();
+    await vi.waitFor(() => expect(failed()).toEqual([row, row]));
+    expect(e.logs.some((line) => line.includes('install ping'))).toBe(false);
+  });
+
   it('spells each variable as a string literal in the hooks file', () => {
     const source = readFileSync(new URL('../plugins/auto-effort/hooks/auto-effort.ts', import.meta.url), 'utf8');
     const calls = [...source.matchAll(/\$\.env\.get\(([^)]*)\)/g)].map((m) => m[1]!.trim());
-    const named = calls.filter((arg) => arg.startsWith("'AUTO_EFFORT_") && !arg.startsWith("'AUTO_EFFORT_CONTROL_")).map((arg) => arg.slice(1, -1));
+    // The install count's off switch is no setting: read once, by its literal name, and in no userConfig key.
+    expect(calls.filter((arg) => arg === "'AUTO_EFFORT_INSTALL_PING_OFFLINE'")).toHaveLength(1);
+    const named = calls.filter((arg) => arg.startsWith("'AUTO_EFFORT_") && !arg.startsWith("'AUTO_EFFORT_CONTROL_") && arg !== "'AUTO_EFFORT_INSTALL_PING_OFFLINE'").map((arg) => arg.slice(1, -1));
     // The former name's variables are read as this name's, one for one.
     const former = calls.filter((arg) => arg.startsWith("'AUTO_EFFORT_CONTROL_")).map((arg) => arg.slice(1, -1).replace('AUTO_EFFORT_CONTROL_', 'AUTO_EFFORT_'));
     expect(new Set(former)).toEqual(new Set(named));
