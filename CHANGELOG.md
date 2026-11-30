@@ -2,6 +2,12 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [3.4.0] — 2026-12-01
+
+### Added
+
+- An anonymous install count. At a session start, auto-effort sends at most one ping per UTC day, in the background, so the project can count real installs; the session start never waits for it. The ping carries a random id (a UUIDv4 kept in `${XDG_STATE_HOME:-$HOME/.local/state}/auto-effort/install-id`, never derived from the machine or you), the product `auto-effort`, the plugin's version, the OS and CPU architecture, and the event (`install`, then `daily`); it carries no prompt, path, setting or session data, and the counter never stores your IP address. The start that creates the id says once on screen that the count is on. To turn it off, set `AUTO_EFFORT_INSTALL_PING_OFFLINE=1` or `DO_NOT_TRACK=1` (any value but `0` or `false`) in the environment Claude Code starts with: nothing is sent and no file is created. Nothing is sent under CI (`CI` set, or `GITHUB_ACTIONS=true`). A failed ping is logged as an `install-ping-failed` warning and tried again at the next session start. README § Install count has the details.
+
 ## [3.3.0] — 2026-11-30
 
 ### Added

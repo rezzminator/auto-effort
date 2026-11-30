@@ -10,6 +10,7 @@ import { formerDirs, MOVE_SCRIPT } from '../src/former';
 import { expandHome, fillSegments, SEGMENT_ROWS, sessionLogPath } from '../src/log';
 import { modelVariant } from '../src/model';
 import { envName, FORMER, PLUGIN, resolveSettings, SETTING_KEYS, type EnvValues } from '../src/settings';
+import { installPingSend, type InstallPingIo } from '../src/install-ping';
 import { KEEPER_ARGV, stateText, type EffortState } from '../src/state';
 import { quote, toolDescription } from '../src/text';
 import { levelRow, onScreen, pluginLogDir, PluginLogQueue, type PluginLogLevel } from '../src/plugin-log';
@@ -84,6 +85,8 @@ type State = {
   stateWriting: Promise<void>;
   /** The mark saves of the main chat and every steered agent, one after another: each merges over the store the last one wrote. */
   marksSaving: Promise<void>;
+  /** True while a session start's install ping is in flight: a start meanwhile begins none. */
+  pinging: boolean;
 };
 
 function plog($: EngineInterface, st: State, level: PluginLogLevel, event: string, msg: string, where: string, detail?: Record<string, unknown>): void {
@@ -91,6 +94,43 @@ function plog($: EngineInterface, st: State, level: PluginLogLevel, event: strin
   catch (screenError) { // The row is queued before the screen call; a broken screen must not fail the request.
     void screenError;
   }
+}
+
+// The install ping's engine, built here so no `$` crosses an import (Claude Code before 2.1.309 refuses that);
+// $.env.get takes only a literal name, so the offline switch's name is spelled here.
+function installPingIo($: EngineInterface): InstallPingIo {
+  return {
+    root: () => $.plugin.root,
+    env: {
+      offline: () => $.env.get('AUTO_EFFORT_INSTALL_PING_OFFLINE'),
+      doNotTrack: () => $.env.get('DO_NOT_TRACK'),
+      ci: () => $.env.get('CI'),
+      githubActions: () => $.env.get('GITHUB_ACTIONS'),
+      xdgStateHome: () => $.env.get('XDG_STATE_HOME'),
+      home: () => $.env.get('HOME'),
+    },
+    exists: (path) => $.fs.exists(path),
+    read: (path) => $.fs.read(path),
+    run: (argv, timeoutMs) => $.process.run(argv, { timeoutMs }),
+    now: () => $.clock.now(),
+    sleep: (ms) => $.clock.sleep(ms),
+    fetch: (url, init) => $.http.fetch(url, init),
+    log: (text) => $.ui.log(text),
+  };
+}
+
+// The anonymous install count, at each session start with none in flight (its day file sends one a day): started
+// and never awaited, so it delays and fails no hook; a failure is one warning row, and the next session start tries again.
+function installPingStart($: EngineInterface, st: State): void {
+  if (st.pinging) return;
+  st.pinging = true;
+  const retry = 'nothing is sent until the next session start';
+  installPingSend(installPingIo($)).then((result) => {
+    const failure = result.failure;
+    if (failure !== undefined) plog($, st, 'warning', 'install-ping-failed', `${PLUGIN}: install ping failed at ${failure.step}: ${failure.error}; ${retry}`, 'installPingStart', { ...failure });
+  }, (error) => {
+    plog($, st, 'warning', 'install-ping-failed', `${PLUGIN}: install ping failed: ${message(error)}; ${retry}`, 'installPingStart', { error: message(error) });
+  }).finally(() => { st.pinging = false; });
 }
 
 function note($: EngineInterface, st: State, level: PluginLogLevel, event: string, where: string, what: string, error: unknown, then: string): void {
@@ -1381,8 +1421,10 @@ const st: State = {
     stateFailed: '',
     stateWriting: Promise.resolve(),
     marksSaving: Promise.resolve(),
+    pinging: false,
   };
 on('session.start', async ($, e, next) => {
+    installPingStart($, st);
     await ensureStarted($, st);
 
     const result = await next(e);
