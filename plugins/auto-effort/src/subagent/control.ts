@@ -1,7 +1,7 @@
 // The per-agent controller: the state of one steered agent and every decision about its
 // effort. Pure: events go in, `{ actions }` come out; the hooks file performs the actions.
 
-import { judgeStep, type Sample, type Switched, type Usage as CacheUsage } from '../canary';
+import { judgeMiss, judgeStep, type Sample, type Switched, type Usage as CacheUsage } from '../canary';
 import { modelVariant, recheckAt, type Marks, type Unsafe } from '../gate';
 import { canaryNotice } from '../text';
 import type { Effort } from './effort';
@@ -54,8 +54,8 @@ type Child = { type: string; name: string | undefined; unit: string | undefined 
 /** `requests` counts the struggle's raised requests; `quiet` the ones since its last tripwire. */
 type Struggle = { epoch: number; pre: Effort; requests: number; quiet: number };
 type Usage = { input_tokens: number; output_tokens: number };
-/** A request in flight: its raw model name, the request as the cache check sees it, and the one before it when it switched effort. */
-type Inflight = { name: string; request: Switched; prev: Sample | undefined };
+/** A request in flight: its raw model name, the request as the cache check sees it, the one before it, and whether it switched effort. */
+type Inflight = { name: string; request: Switched; prev: Sample | undefined; switched: boolean };
 
 const RING = 12;
 const COMMAND_MAX = 70;
@@ -149,7 +149,7 @@ export class Controller {
     // A request that never answered leaves nothing to compare the next one with.
     const prev = this.inflight === undefined ? this.last : undefined;
     const switched = prev !== undefined && prev.model === variant && prev.wire !== sent;
-    this.inflight = { name: model, request: { model: variant, wire: sent, usage: null, endedAt: now, messages, startedAt: now, compacted: this.compacted }, prev: switched ? prev : undefined };
+    this.inflight = { name: model, request: { model: variant, wire: sent, usage: null, endedAt: now, messages, startedAt: now, compacted: this.compacted }, prev, switched };
     this.compacted = false;
     this.wire = sent;
     this.requests[sent] = (this.requests[sent] ?? 0) + 1;
@@ -166,7 +166,8 @@ export class Controller {
    * The request answered. One that went at another effort than the request before it on the same model is checked against
    * it (`judgeStep`) and the verdict kept in the shared marks: a failure stops every effort change on that model and context
    * window, here, in the other agents and in the main chat, until its recheck. A compaction in between (`onCompaction`, or
-   * fewer messages) judges nothing.
+   * fewer messages) judges nothing. One at the effort of the request before it is checked too (`judgeMiss`): a read below
+   * the threshold is logged as a `miss` and marks nothing.
    * `changed` names the model whose stored marks changed, to be saved; `warning` is a failure's notice.
    */
   onResponse(usage: CacheUsage | null, check: { ttlMs: number; threshold: number }): Outcome & { changed?: string; warning?: string } {
@@ -176,6 +177,11 @@ export class Controller {
     const cur: Switched = { ...inf.request, usage, endedAt: this.setup.now() };
     this.last = usage === null ? undefined : cur;
     if (inf.prev === undefined) return { actions: [] };
+    if (!inf.switched) {
+      // No switch came before it: a read below the threshold is recorded, and marks nothing.
+      const miss = judgeMiss(inf.prev, cur, check.ttlMs, check.threshold);
+      return { actions: miss === undefined ? [] : [log('canary', { model: inf.name, from: inf.prev.wire, to: cur.wire, ...miss })] };
+    }
     const verdict = judgeStep(inf.prev, cur, check.ttlMs, check.threshold);
     const actions = [log('canary', { model: inf.name, from: inf.prev.wire, to: cur.wire, ...verdict })];
     const kept = this.setup.marks.keep(verdict, inf.prev, cur);

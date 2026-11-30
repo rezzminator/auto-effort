@@ -4,6 +4,14 @@ All notable changes to this plugin are recorded here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- An unexplained cache miss shows in the decision log. A request that no effort change came before, in the main chat or a sub-agent, whose cache read falls below `canaryThreshold` now gets a `canary` row with `verdict: miss` and its `ratio`. Until now only a switched request was checked, so a miss like a host-side prompt rewrite showed in the transcript alone. The row records only: it never marks the model, since no switch caused it.
+
+### Changed
+
+- Both READMEs say that `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` does not affect steering: Claude Code still sends the effort setting under it.
+
 ## [3.2.0] — 2026-11-20
 
 ### Changed

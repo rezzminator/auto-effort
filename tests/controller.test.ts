@@ -741,6 +741,31 @@ describe('cache canary (R9)', () => {
     expect(r.rows.find((row) => row.event === 'canary')?.ratio).toBeCloseTo(4990 / 5000, 4);
   });
 
+  it('records a read below the threshold with no switch before it as a miss, and marks nothing', () => {
+    const r = rig();
+    r.prompt('x');
+    r.step('t1', 0, { u: usage(10, 0, 5000) });
+    r.clock.t += 20_000;
+    const out = r.step('t1', 1, { u: usage(20, 200, 100) });
+    expect(r.rows.filter((row) => row.event === 'canary')).toEqual([{ event: 'canary', turnId: 't1', index: 1, model: OPUS, from: 'high', to: 'high', verdict: 'miss', ratio: 0.04 }]);
+    expect(r.rows.filter((row) => row.event === 'gate' || row.event === 'switch')).toEqual([]);
+    expect(out.end.persisted).toBeUndefined();
+    expect(out.end.warning).toBeUndefined();
+    expect(r.step('t1', 2).plan).toMatchObject({ send: 'high', source: 'plan' });
+  });
+
+  it('records a miss while auto-effort is off, steering nothing', () => {
+    const r = rig();
+    r.ctl.setEnabled(false);
+    r.prompt('x');
+    expect(r.step('t1', 0, { u: usage(10, 0, 5000) }).plan).toMatchObject({ send: undefined, source: 'off' });
+    r.clock.t += 20_000;
+    const out = r.step('t1', 1, { u: usage(20, 200, 100) });
+    expect(out.plan).toMatchObject({ send: undefined, source: 'off' });
+    expect(r.rows.filter((row) => row.event === 'canary')).toEqual([{ event: 'canary', turnId: 't1', index: 1, model: OPUS, from: 'xhigh', to: 'xhigh', verdict: 'miss', ratio: 0.04 }]);
+    expect(out.end.persisted).toBeUndefined();
+  });
+
   it('marks the model unsafe below the threshold, warns once and stops switching on that model', () => {
     const { r, out } = switched(200);
     // The rig's clock: request 1 ended at 1,000,000 ms, the switched one 20 s later.
