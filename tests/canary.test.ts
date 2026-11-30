@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cachedPrompt, judgeStep, judgeSwitch, wholePrompt } from '../plugins/auto-effort/src/canary.ts';
+import { cachedPrompt, judgeMiss, judgeStep, judgeSwitch, wholePrompt } from '../plugins/auto-effort/src/canary.ts';
 
 const usage = (input: number, cacheRead: number, cacheWrite: number) => ({ input_tokens: input, output_tokens: 50, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite });
 const base = {
@@ -70,5 +70,23 @@ describe('judgeStep', () => {
     ['a failing read', { usage: usage(900, 100, 0) }, { verdict: 'fail', ratio: 0.1 }],
   ] as const)('judges %s', (_name, change, verdict) => {
     expect(judgeStep(prev, { ...cur, ...change }, 300_000, 0.9)).toEqual(verdict);
+  });
+});
+
+// A request at the effort of the one before it: a read below the threshold is recorded as a miss, nothing else.
+describe('judgeMiss', () => {
+  const prev = { model: 'claude-nova-9', wire: 'high', usage: usage(10, 900, 100), endedAt: 1_000, messages: 10 };
+  const cur = { model: 'claude-nova-9', wire: 'high', usage: usage(20, 899, 30), endedAt: 30_000, messages: 12, startedAt: 21_000, compacted: false };
+  it.each([
+    ['a read one token below the threshold', {}, { verdict: 'miss', ratio: 0.899 }],
+    ['a read at the threshold', { usage: usage(20, 900, 30) }, undefined],
+    ['a read one token above the threshold', { usage: usage(20, 901, 30) }, undefined],
+    ['a read below the threshold after an effort switch', { wire: 'medium' }, undefined],
+    ['a read below the threshold past the TTL', { startedAt: 301_001 }, undefined],
+    ['a read below the threshold after a compaction', { compacted: true }, undefined],
+    ['a read below the threshold on another context window', { model: 'claude-nova-9[1m]' }, undefined],
+    ['a request with no usage', { usage: null }, undefined],
+  ] as const)('judges %s', (_name, change, miss) => {
+    expect(judgeMiss(prev, { ...cur, ...change }, 300_000, 0.9)).toEqual(miss);
   });
 });

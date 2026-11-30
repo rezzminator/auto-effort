@@ -53,10 +53,22 @@ export function judgeSwitch(check: SwitchCheck): Verdict {
 /** A request the cache check compares the next one with: its model and context window (`modelVariant`), the effort it went at, its usage, when it ended, how many messages it carried. */
 export type Sample = { model: string; wire: unknown; usage: Usage | null; endedAt: number; messages: number };
 
-/** A request at another effort than the one before it on the same model: its Sample, when it started, whether a compaction came between. */
+/** A request the cache check judges against the one before it: its Sample, when it started, whether a compaction came between. */
 export type Switched = Sample & { startedAt: number; compacted: boolean };
 
 /** The cache check of a switched request against the one before it: the one door the main chat and the sub-agents judge through. */
 export function judgeStep(prev: Sample, cur: Switched, ttlMs: number, threshold: number): Verdict {
   return judgeSwitch({ prev: prev.usage, cur: cur.usage, gapMs: cur.startedAt - prev.endedAt, ttlMs, threshold, compacted: cur.compacted, sameModel: prev.model === cur.model, prevMessages: prev.messages, curMessages: cur.messages });
+}
+
+/** An unexplained miss: a request at the same effort as the one before it whose cache read fell below the threshold. */
+export type Miss = { verdict: 'miss'; ratio: number };
+
+/** The cache check of a request no effort switch came before, the one door both scopes judge it through: a read below
+ * the threshold is a `miss`, for the decision log alone, since no switch caused it, so it never marks the model;
+ * undefined when the read holds, the check cannot hold, or the effort did change. */
+export function judgeMiss(prev: Sample, cur: Switched, ttlMs: number, threshold: number): Miss | undefined {
+  if (prev.wire !== cur.wire) return undefined;
+  const verdict = judgeStep(prev, cur, ttlMs, threshold);
+  return verdict.verdict === 'fail' ? { verdict: 'miss', ratio: verdict.ratio } : undefined;
 }

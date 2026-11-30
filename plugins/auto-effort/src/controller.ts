@@ -1,7 +1,7 @@
 // Every decision, as plain state and methods: the adapter feeds it the hook events and does what it returns.
 // Nothing here touches the engine; a clock is passed in.
 
-import { judgeStep, type Sample, type Switched, type Usage } from './canary';
+import { judgeMiss, judgeStep, type Sample, type Switched, type Usage } from './canary';
 import type { View } from './command';
 import { cleanSwitch, gateOf, Marks, recheckAt, type Gate, type Persisted, type Unsafe } from './gate';
 import { clamp, isEffort, levelsWithin, stepUp, type Effort } from './levels';
@@ -421,6 +421,11 @@ export class Controller {
         rows.push({ event: 'gate', model: inf.model, status: 'unsafe', why: 'cache canary', ratio: verdict.ratio, fails: kept.mark.fails });
         notice = canaryNotice({ model: inf.model, variant: model, from: kept.mark.from, to: kept.mark.to, ratio: verdict.ratio, threshold: s.canaryThreshold, recheck: recheckAt(kept.mark) });
       }
+    } else if (inf.prev !== undefined) {
+      // No switch came before it: a read below the threshold is recorded, and marks nothing.
+      const cur: Switched = { model, wire: inf.wire, usage, endedAt, messages: inf.messages, startedAt: inf.startedAt, compacted: inf.compacted };
+      const miss = judgeMiss(inf.prev, cur, s.cacheTtlSeconds * 1000, s.canaryThreshold);
+      if (miss !== undefined) rows.push({ event: 'canary', turnId: inf.turnId, index: inf.index, model: inf.model, from: inf.prev.wire ?? null, to: inf.wire ?? null, ...miss });
     }
     this.last = usage === null ? undefined : { model, wire: inf.wire, usage, endedAt, messages: inf.messages };
     return { rows, ...(notice === undefined ? {} : { warning: { event: 'canary-failed', msg: notice, where: 'src/controller.ts#endStep' } as PluginWarning }), ...(persisted === undefined ? {} : { persisted, model }) };

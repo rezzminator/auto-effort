@@ -1076,6 +1076,19 @@ describe('the cache check', () => {
     expect(marks.persisted.unsafe).toEqual({});
   });
 
+  it('R-9: a read below the threshold with no effort change before it is logged as a miss and marks nothing', () => {
+    const marks = new Marks();
+    const { c, request } = rig(marks);
+    request(cached(0, 5000), 2);
+    const missed = request(cached(200, 100), 4);
+    expect(missed.asked.send).toBe('medium');
+    expect(missed.answered).toEqual({ actions: [{ kind: 'log', row: { event: 'canary', model: NOVA, from: 'medium', to: 'medium', verdict: 'miss', ratio: 0.04 } }] });
+    expect(marks.persisted.unsafe).toEqual({});
+    expect(request(cached(300, 100), 6).answered).toEqual({ actions: [] });
+    c.onTestRun(FAIL);
+    expect(request(cached(400, 100), 8).asked.send).toBe('high');
+  });
+
   it('R-9: a compaction between two requests judges nothing, whatever the message count', () => {
     const marks = new Marks();
     const { c, request } = rig(marks);

@@ -5,7 +5,7 @@
 **Claude sets its own reasoning effort. The Claude Code main chat gets a `set_effort` tool: the model raises its effort when the work turns hard and lowers it when only mechanical steps remain. A sub-agent's effort is set per spawn, and an agent that opts in steps its own effort with its trouble.**
 
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)](https://docs.claude.com/en/docs/claude-code/plugins)
-[![Version](https://img.shields.io/badge/version-3.2.0-blue)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.3.0-blue)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
 </div>
@@ -97,6 +97,10 @@ The plugin ships no list of models. A main-chat model no `models` entry names fo
 Changing effort mid-turn must not cost the prompt cache. After each switch, the switched request must read from the cache at least `canaryThreshold` (0.9) of what the previous request cached (its cache reads plus cache writes). Below that, the plugin marks the model unsafe, stops changing effort on it, writes one warning to `warnings.jsonl` and remembers the mark across sessions. A mark is no final verdict: after an hour the model is steered again and its next switch is the recheck. A switch that keeps the cache lifts the mark; one that fails again doubles the wait, up to a day. A switch already under way when the mark was set, in another scope, adds no failure: only a try after the wait counts. `/auto-effort status` shows when the next check is due, and `/auto-effort clear <model>` lifts a mark at once. A chat trusts its own checks over another chat's mark, because a failure can come from one chat alone, its process or its conversation: a chat whose own switch kept the cache stays steered through a mark another chat stored and lifts it at its next clean switch, while the chat whose check failed waits out its own mark even after that. A mark holds for the context window it was found on: one on `claude-opus-5-5[1m]` leaves `claude-opus-5-5` steered, and the other way round, because one model's windows can carry effort differently in a request. The check judges nothing when it cannot hold: no token usage, a different model or context window, a compaction in between, fewer messages than before, more than `cacheTtlSeconds` (300) between the two requests, or nothing cached before.
 
 The sub-agents share the check and the marks. An effort change a sub-agent makes while it runs (a tripwire's rise or its return, `effort_up`, `effort_down`, `effort_auto`) is judged like a main-chat switch, against the main chat's `canaryThreshold` and `cacheTtlSeconds`, and a failure marks the model in the same store: a mark either scope sets stops effort changes on that model in both until its recheck, and a change that keeps the cache in either lifts it. The level a spawn tag sets rides the agent's first request, which has no cache to lose, so it is never judged.
+
+A request no effort change came before is checked the same way in both scopes, but only for the decision log: a cache read below `canaryThreshold` there is a `canary` row with `verdict: miss`, so an unexplained miss shows in the log, and it never marks the model, since no switch caused it.
+
+`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` does not affect steering: Claude Code keeps sending the effort setting under it, so the plugin reads no such flag and steers as usual.
 
 One failed try costs one conversation's prompt cache, written anew by the switched request. The retries come 1, 2, 4, 8 and 16 hours after each failure, then a day after, so a model whose cache never survives an effort change costs one rewritten conversation per retry: five in its first 31 hours, then at most one a day.
 
@@ -303,7 +307,7 @@ The main chat writes `decisions.<session>.jsonl`, a new numbered file every 1000
 | `set_effort` | Each call of the tool: the level asked (or `auto`), the level applied, the reason; `refused` with the answer when it was refused. |
 | `escalation` | A rise from failing test runs; `held: override` when the model's own level kept the effort where it was. |
 | `deescalation` | A passing test run returning the level (`lowerOnPass`). |
-| `canary` | The cache check of a switch: `ok`, `fail` or `skip` with the reason. |
+| `canary` | The cache check of a switch: `ok`, `fail` or `skip` with the reason; `miss` with `ratio` for a request no switch came before whose cache read fell below `canaryThreshold`, recorded only, never marking the model. |
 | `gate` | A model graduating from probation, marked unsafe (`fails`: the failed checks in a row), or its mark lifted by a switch that kept the cache (`why: cache check passed`). |
 | `pin` | A recognised `/effort` change: `via: command` for an explicit level, `via: carried` for a changed request effort. |
 | `unpin` | `/effort auto`, with the released pin level (or `null`). |
@@ -322,7 +326,7 @@ The sub-agents write `decisions.<session>.subagent.jsonl`, keeping the newest 50
 | `resolved` | A struggle ending (`from`, `to`, `requests`, `why`: `resolved` or `decay`). |
 | `landing` | A `landing` type spawned. |
 | `button`, `auto`, `button-refused` | An `effort_up` or `effort_down` call (`direction`, `from`, `to`), an `effort_auto` call, a refused call (`status: unsafe` while a cache mark holds the model). |
-| `canary` | The cache check of an effort change made while the agent runs: `model`, `from`, `to`, `verdict` (`ok`, `fail` or `skip`) with `ratio` or `why`. |
+| `canary` | The cache check of an effort change made while the agent runs: `model`, `from`, `to`, `verdict` (`ok`, `fail` or `skip`) with `ratio` or `why`; `miss` with `ratio` for a request at the effort of the one before it whose cache read fell below `canaryThreshold`, recorded only, never marking the model. |
 | `gate` | A cache mark: set by a failed check (`status: unsafe`, `why: cache canary`, `ratio`, `fails`), holding the agent's effort (`why: cache mark`, `recheckAt`), or lifted by a change that kept the cache (`status: steered`, `why: cache check passed`). |
 | `model-gated`, `not-steered` | A request on a model the scope does not steer, or carrying no effort level (`requested`); an agent not steered. |
 | `end` | A summary of the agent's requests by level, struggles and judge calls. |
