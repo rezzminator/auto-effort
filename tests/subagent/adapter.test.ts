@@ -1197,7 +1197,7 @@ suite('buttons', () => {
   const captureLog = () => {
     const rows: any[] = [];
     const run: NonNullable<Opts['run']> = async (argv) => {
-      if (argv[3] === 'plugin-log') for (let i = 7; i < argv.length; i += 2) rows.push(JSON.parse(argv[i]!));
+      if (argv[3] === 'plugin-log') for (let i = 10; i < argv.length; i += 2) rows.push(JSON.parse(argv[i]!));
       return { exitCode: 0, stdout: '', stderr: '' };
     };
     return { run, warnings: () => rows.filter((row) => row.level === 'warning').map((row) => row.msg) };
@@ -1364,7 +1364,7 @@ suite('the decision log', () => {
   });
 
   it('R-16: the decision log lives in the plugin log directory, and no option or variable moves it', async () => {
-    const env = { AUTO_EFFORT_LOG_FILE: '/elsewhere/env.jsonl', EFFORT_LIVE_CONTROL_LOG_FILE: '/elsewhere/old.jsonl' };
+    const env = { AUTO_EFFORT_LOG_FILE: '/elsewhere/env.jsonl' };
     const set = engine(new Map(), { files: LEAD, env: { ...env, PLUGIN_LOG_DIR: '/plog' }, options: { logFile: '/elsewhere/option.jsonl' } });
     const unset = engine(new Map(), { files: LEAD, env, options: { logFile: '/elsewhere/option.jsonl' } });
     for (const x of [set, unset]) {
@@ -1564,19 +1564,23 @@ suite('plugin log adapter', () => {
   it('reports one process rejection per failing streak, then rearms after a successful real write', async () => {
     const dir = await fresh();
     let broken = true;
-    const x = engine(undefined, { env: { PLUGIN_LOG_DIR: dir }, options: {}, files: LEAD, run: async (argv, init) => { if (broken) throw new Error('spawn denied'); return realRun(argv, init); } });
+    // The session start's retention runs apart from the plugin log, so its own failure counts in no streak.
+    const x = engine(undefined, { env: { PLUGIN_LOG_DIR: dir }, options: {}, files: LEAD, run: async (argv, init) => { if (broken && argv[3] !== 'retention') throw new Error('spawn denied'); return realRun(argv, init); } });
     await x.sessionStart(); await x.sessionEnd();
     vi.spyOn(Controller.prototype, 'onButton').mockImplementation(() => { throw new Error('unknown level'); });
     await x.spawned('Build X.', 'L1', { subagentType: 'lead' });
     await x.tool('L1', 'mcp__auto-effort__effort_up', {}); await x.sessionEnd();
     const notices = () => x.logs.filter((line) => line.includes('plugin log'));
+    // The line comes at the third failed flush in a row.
+    expect(notices()).toEqual([]);
+    await x.tool('L1', 'mcp__auto-effort__effort_up', {}); await x.sessionEnd();
     expect(notices()).toHaveLength(1); expect(notices()[0]).toContain(join(dir, 'auto-effort')); expect(notices()[0]).toContain('spawn denied');
     broken = false;
     await x.tool('L1', 'mcp__auto-effort__effort_up', {}); await x.sessionEnd();
     // The row the outage held is written with the next one: a failed write loses nothing.
-    expect(await readRows(join(dir, 'auto-effort'), 'errors.jsonl')).toHaveLength(2);
+    expect(await readRows(join(dir, 'auto-effort'), 'errors.jsonl')).toHaveLength(3);
     broken = true;
-    await x.tool('L1', 'mcp__auto-effort__effort_up', {}); await x.sessionEnd();
+    for (let flush = 0; flush < 3; flush += 1) { await x.tool('L1', 'mcp__auto-effort__effort_up', {}); await x.sessionEnd(); }
     expect(notices()).toHaveLength(2);
   });
 
@@ -1714,22 +1718,5 @@ suite('environment variables', () => {
     await x.sessionStart();
     expect(x.registered.filter((spec) => spec.name !== 'set_effort')).toEqual([]);
     expect(x.logs.join('\n')).toContain('auto-effort: reading AUTO_EFFORT_BUTTONS failed: env denied; using the option or its default');
-  });
-});
-
-
-suite('legacy sub-agent configuration migration', () => {
-  it.each([
-    { name: 'legacy environment', options: {}, env: { EFFORT_LIVE_CONTROL_BUTTONS: '0' }, snapshot: {}, buttons: false, message: 'EFFORT_LIVE_CONTROL_BUTTONS -> AUTO_EFFORT_BUTTONS: honored' },
-    { name: 'legacy plugin options', options: {}, env: {}, snapshot: { pluginConfigs: { 'effort-live-control@old': { options: { buttons: false } } } }, buttons: false, message: 'pluginConfigs["effort-live-control@old"].options.buttons -> pluginConfigs["auto-effort@…"].options.buttons: honored' },
-    { name: 'canonical value displaces legacy', options: {}, env: { AUTO_EFFORT_BUTTONS: '1', EFFORT_LIVE_CONTROL_BUTTONS: '0' }, snapshot: {}, buttons: true, message: 'EFFORT_LIVE_CONTROL_BUTTONS -> AUTO_EFFORT_BUTTONS: displaced' },
-    { name: 'canonical scoped models keep the tag home', options: { models: ['claude-haiku-5-5'] }, env: {}, snapshot: { pluginConfigs: { 'effort-live-control@old': { options: { models: ['claude-opus-5-5'] } } } }, buttons: true, message: 'options.models -> pluginConfigs["auto-effort@…"].options.models: displaced' },
-  ])('$name applies or reports its exact migration', async ({ options, env, snapshot, buttons, message }) => {
-    const x = engine(undefined, { options, env });
-    x.$.settings.read = async () => snapshot;
-    await x.sessionStart();
-    expect(x.registered.filter((spec) => spec.name !== 'set_effort').map((spec) => spec.name)).toEqual(buttons ? ['effort_up', 'effort_down', 'effort_auto'] : []);
-    expect(x.logs.join('\n')).toContain(message);
-    await x.sessionEnd();
   });
 });

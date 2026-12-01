@@ -109,13 +109,14 @@ export class Definitions {
       }
       if (!found) continue;
       const fields = await this.fields(path, type, report);
+      if (fields === 'gone') continue;
       if (fields === 'failed') return this.none();
       if (!fields.name || fields.name === name) return this.fromFields(type, path, fields, report);
     }
     const byName = (await this.index(dirs, report)).get(name);
     if (byName) {
       const fields = await this.fields(byName, type, report);
-      if (fields !== 'failed') return this.fromFields(type, byName, fields, report);
+      if (fields !== 'failed' && fields !== 'gone') return this.fromFields(type, byName, fields, report);
     }
     return undefined;
   }
@@ -201,12 +202,19 @@ export class Definitions {
     return { floor, ceiling, landing, judge: flag('judge', defaultJudge), tripwires, struggleDecay };
   }
 
-  private async fields(path: string, type: string, report: (line: string) => void): Promise<Record<string, string> | 'failed'> {
+  /** A file listed or found a moment ago that no longer exists (its worktree was removed): absent, not a fault. */
+  private async gone(path: string): Promise<boolean> {
+    return !(await this.fs.exists(path).catch(() => true));
+  }
+
+  /** `gone` when the file vanished between finding and reading it. */
+  private async fields(path: string, type: string, report: (line: string) => void): Promise<Record<string, string> | 'failed' | 'gone'> {
     try {
       const { fields, unterminated } = parseFrontmatter(await this.fs.read(path));
       if (unterminated) report(`auto-effort: ${path} frontmatter has no closing ---; reading ${type} from the fields up to the end of the file`);
       return fields;
     } catch (error) {
+      if (await this.gone(path)) return 'gone';
       report(`auto-effort: reading ${path} failed: ${message(error)}; treating ${type} as having no definition`);
       return 'failed';
     }
@@ -239,7 +247,7 @@ export class Definitions {
         try {
           name = parseFrontmatter(await this.fs.read(path)).fields.name;
         } catch (error) {
-          report(`auto-effort: reading ${path} failed: ${message(error)}; skipping it in the name index`);
+          if (!(await this.gone(path))) report(`auto-effort: reading ${path} failed: ${message(error)}; skipping it in the name index`);
         }
         if (name && !names.has(name)) names.set(name, path);
       }

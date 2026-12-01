@@ -5,7 +5,7 @@
 **Claude sets its own reasoning effort. The Claude Code main chat gets a `set_effort` tool: the model raises its effort when the work turns hard and lowers it when only mechanical steps remain. A sub-agent's effort is set per spawn, and an agent that opts in steps its own effort with its trouble.**
 
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)](https://docs.claude.com/en/docs/claude-code/plugins)
-[![Version](https://img.shields.io/badge/version-3.4.0-blue)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.5.0-blue)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
 </div>
@@ -96,7 +96,7 @@ The plugin ships no list of models. A main-chat model no `models` entry names fo
 
 ### The cache check
 
-Changing effort mid-turn must not cost the prompt cache. After each switch, the switched request must read from the cache at least `canaryThreshold` (0.9) of what the previous request cached (its cache reads plus cache writes). Below that, the plugin marks the model unsafe, stops changing effort on it, writes one warning to `warnings.jsonl` and remembers the mark across sessions. A mark is no final verdict: after an hour the model is steered again and its next switch is the recheck. A switch that keeps the cache lifts the mark; one that fails again doubles the wait, up to a day. A switch already under way when the mark was set, in another scope, adds no failure: only a try after the wait counts. `/auto-effort status` shows when the next check is due, and `/auto-effort clear <model>` lifts a mark at once. A chat trusts its own checks over another chat's mark, because a failure can come from one chat alone, its process or its conversation: a chat whose own switch kept the cache stays steered through a mark another chat stored and lifts it at its next clean switch, while the chat whose check failed waits out its own mark even after that. A mark holds for the context window it was found on: one on `claude-opus-5-5[1m]` leaves `claude-opus-5-5` steered, and the other way round, because one model's windows can carry effort differently in a request. The check judges nothing when it cannot hold: no token usage, a different model or context window, a compaction in between, fewer messages than before, more than `cacheTtlSeconds` (300) between the two requests, or nothing cached before.
+Changing effort mid-turn must not cost the prompt cache. After each switch, the switched request must read from the cache at least `canaryThreshold` (0.9) of what the previous request cached (its cache reads plus cache writes). Below that, the plugin marks the model unsafe, stops changing effort on it, writes one row to `info.jsonl` (no warning: requests miss the cache at an unchanged effort too, more often than after a switch) and remembers the mark across sessions. A mark is no final verdict: after an hour the model is steered again and its next switch is the recheck. A switch that keeps the cache lifts the mark; one that fails again doubles the wait, up to a day. A switch already under way when the mark was set, in another scope, adds no failure: only a try after the wait counts. `/auto-effort status` shows when the next check is due, and `/auto-effort clear <model>` lifts a mark at once. A chat trusts its own checks over another chat's mark, because a failure can come from one chat alone, its process or its conversation: a chat whose own switch kept the cache stays steered through a mark another chat stored and lifts it at its next clean switch, while the chat whose check failed waits out its own mark even after that. A mark holds for the context window it was found on: one on `claude-opus-5-5[1m]` leaves `claude-opus-5-5` steered, and the other way round, because one model's windows can carry effort differently in a request. The check judges nothing when it cannot hold: no token usage, a different model or context window, a compaction in between, fewer messages than before, more than `cacheTtlSeconds` (300) between the two requests, or nothing cached before.
 
 The sub-agents share the check and the marks. An effort change a sub-agent makes while it runs (a tripwire's rise or its return, `effort_up`, `effort_down`, `effort_auto`) is judged like a main-chat switch, against the main chat's `canaryThreshold` and `cacheTtlSeconds`, and a failure marks the model in the same store: a mark either scope sets stops effort changes on that model in both until its recheck, and a change that keeps the cache in either lifts it. The level a spawn tag sets rides the agent's first request, which has no cache to lose, so it is never judged.
 
@@ -215,17 +215,14 @@ A `models` entry with neither prefix is rejected and the scope's default list ap
 
 Per scope, highest first:
 
-1. The environment variable `AUTO_EFFORT_…` when not blank, else the former name's `AUTO_EFFORT_CONTROL_…`.
-2. The sub-agents' former variable `EFFORT_LIVE_CONTROL_…`.
-3. A row set in `/config`.
-4. An option written in `settings.json` under `pluginConfigs["auto-effort@…"].options`.
-5. An option the host registered with a value other than the default.
-6. The former name's `pluginConfigs["auto-effort-control@…"]` option.
-7. The sub-agents' former `pluginConfigs["effort-live-control@…"]` option.
-8. The registered default.
-9. The scope's built-in default.
+1. The environment variable `AUTO_EFFORT_…` when not blank.
+2. A row set in `/config`.
+3. An option written in `settings.json` under `pluginConfigs["auto-effort@…"].options`.
+4. An option the host registered with a value other than the default.
+5. The registered default.
+6. The scope's built-in default.
 
-An unset or blank variable is absent. A variable that does not fit is reported by its name and the scope's default applies, not a lower source. No variable can set `stateFile` to empty; only the option can. Every former source is reported by its old and new key, as honoured or displaced.
+An unset or blank variable is absent. A variable that does not fit is reported by its name and the scope's default applies, not a lower source. No variable can set `stateFile` to empty; only the option can.
 
 | Option type | The variable holds |
 | --- | --- |
@@ -272,7 +269,7 @@ An unset or blank variable is absent. A variable that does not fit is reported b
 | `canaryThreshold` | `AUTO_EFFORT_CANARY_THRESHOLD` | `0.9` | After an effort change, the switched request must read at least this fraction of what the previous request cached from the prompt cache. Below it the plugin stops changing effort on that model, logs one warning, remembers across sessions, and checks again after an hour (twice as long after each further failure, a day at most) or at /auto-effort clear. It judges the sub-agents' effort changes too. |
 | `cacheTtlSeconds` | `AUTO_EFFORT_CACHE_TTL_SECONDS` | `300` | When more than this many seconds passed between two requests the cache may have expired on its own, so the check judges nothing. 300 fits the five-minute cache; use 3600 with the one-hour cache. It applies to the sub-agents' check too. |
 | `statusLine` | `AUTO_EFFORT_STATUS_LINE` | `true` | On: when the effort's mode, level or reason changes, a short notice shows the reason alone. The mode and level themselves are in stateFile, for a status line to show. Off: no such notice. |
-| `stateFile` | `AUTO_EFFORT_STATE_FILE` | `~/.local/state/auto-effort/state.json` | One JSON line per session naming the mode the main chat's effort is in (auto, model, pin or off), its level, the reason and the keeper that vouches for it, rewritten when one of them changes; the line at a path the plugin leaves is retired (keeper 0). The session id is inserted before the extension (state.<session>.json). A leading ~ is your home directory; a relative path is under the session's working directory, so give an absolute one. Empty: no file. |
+| `stateFile` | `AUTO_EFFORT_STATE_FILE` | `~/.local/state/auto-effort/state.json` | One JSON line per session naming the mode the main chat's effort is in (auto, model, pin or off), its level, the reason and the keeper that vouches for it, rewritten when one of them changes; the line at a path the plugin leaves is retired (keeper 0). The session id is inserted before the extension (state.<session>.json); files of that shape beside it (state.*.json) older than 14 days are deleted at each session start. A leading ~ is your home directory; a relative path is under the session's working directory, so give an absolute one. Empty: no file. |
 
 ## The state file
 
@@ -336,7 +333,7 @@ The sub-agents write `decisions.<session>.subagent.jsonl`, keeping the newest 50
 
 ## Logs
 
-Errors, warnings and info append to `errors.jsonl`, `warnings.jsonl` and `info.jsonl` under `$PLUGIN_LOG_DIR/auto-effort/`, or `$HOME/.local/state/auto-effort/logs/` when `PLUGIN_LOG_DIR` is unset, for both scopes; no option moves them. Errors also appear on screen. Warnings and info never do, even when their log cannot be written: when no log directory resolves or a write fails, one screen line says so per failing streak, and the failed rows wait for the next write. Rows are capped at 4096 bytes; a file past 20 MiB moves aside to `.1`, older ones shifting up to `.5`. The decision logs share this directory.
+Errors, warnings and info append to `errors.jsonl`, `warnings.jsonl` and `info.jsonl` under `$PLUGIN_LOG_DIR/auto-effort/`, or `$HOME/.local/state/auto-effort/logs/` when `PLUGIN_LOG_DIR` is unset, for both scopes; no option moves them. Errors also appear on screen. Warnings and info never do, even when their log cannot be written: when no log directory resolves or a write fails, one screen line says so per failing streak, and the failed rows wait for the next write. Rows are capped at 4096 bytes; a file past 20 MiB moves aside to `.1`, older ones shifting up to `.5`. The decision logs share this directory. Decision logs older than 14 days are deleted at each session start; the session's own files stay. `libexec/doctor` in the installed plugin checks this directory, its lock, the log sizes, the state file's folder and the decision logs' age, one line per check (`ok`, `WARN` or `FAIL`), over the rows since `--since` (an RFC3339 UTC time; the last 24 hours by default).
 
 ## Install count
 
@@ -371,15 +368,14 @@ and not retried until the next session start.
 The plugin was named `auto-effort-control` from 1.0.0 to 2.0.0.
 
 - **Reinstall under its name:** `claude plugin uninstall auto-effort-control@professor`, then `claude plugin install auto-effort@professor`.
-- **Settings carry over.** `pluginConfigs["auto-effort-control@…"]` options and `AUTO_EFFORT_CONTROL_*` variables are read below this name's own, and each is reported by old and new key ([Precedence](#precedence)). Move them to `pluginConfigs["auto-effort@…"]` and `AUTO_EFFORT_*`.
-- **State and logs move once.** At start, `~/.local/state/auto-effort-control/`, and `$PLUGIN_LOG_DIR/auto-effort-control/`, move to the same place under `auto-effort/` while that place is free. When it is taken, both stay where they are and a warning says so. A move that fails is an error on the screen naming that directory, and the other moves go on. Nothing is overwritten or deleted.
+- **Settings do not carry over.** `pluginConfigs["auto-effort-control@…"]` options and `AUTO_EFFORT_CONTROL_*` variables are no longer read: move them to `auto-effort`'s.
 - **The tools follow the name.** They keep their names under the server prefix `mcp__auto-effort__` (was `mcp__auto-effort-control__`), and the command is `/auto-effort`. An agent that listed the old prefix in `tools:` names the new one.
 
 ### From auto-effort 0.x and effort-live-control
 
 Both are retired in favour of this plugin. `auto-effort` 0.x was this plugin's name before 1.0.0, so its options and variables are this plugin's own.
 
-- **Settings.** `pluginConfigs["effort-live-control@…"]` options and `EFFORT_LIVE_CONTROL_*` variables keep the sub-agent scope and are reported by old and new key.
+- **Settings.** `pluginConfigs["effort-live-control@…"]` options and `EFFORT_LIVE_CONTROL_*` variables are no longer read: move them to `auto-effort`'s.
 - **State.** Nothing in `~/.local/state/effort-live-control/` is read, moved or deleted. Delete old files yourself when you no longer need them.
 - **Agent definitions** that listed `mcp__effort-live-control__…` in `tools:` name `mcp__auto-effort__…`.
 

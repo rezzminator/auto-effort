@@ -20,7 +20,7 @@ function standIn(files: Record<string, string>, broken: string[] = []) {
     listMarkdown: async (dir) => Object.keys(files).filter((file) => file.startsWith(dir + '/') && file.endsWith('.md')).map((file) => file.slice(dir.length + 1)),
   };
   const defs = (dirs: string[], pluginConfigDir?: string) => new Definitions(dirs, DEFAULTS, fs, (line) => logs.push(line), pluginConfigDir);
-  return { defs, logs, reads };
+  return { defs, logs, reads, fs, files };
 }
 
 describe('Definitions.resolve', () => {
@@ -73,6 +73,15 @@ describe('Definitions.resolve', () => {
     const found = await x.defs(['/a']).resolve('t');
     expect(found).toMatchObject({ effort: undefined, control: undefined });
     expect(x.logs.join('\n')).toContain('auto-effort: reading /a/t.md failed: EACCES; treating t as having no definition');
+  });
+
+  it('passes over a definition file removed between its listing and its read, silently', async () => {
+    const x = standIn({ '/a/t.md': '---\neffort: low\n---\n', '/b/t.md': '---\neffort: high\n---\n', '/a/other.md': '---\nname: u\neffort: max\n---\n' });
+    const read = x.fs.read;
+    x.fs.read = async (path) => { if (path.startsWith('/a/')) delete x.files[path]; return read(path); };
+    expect(await x.defs(['/a', '/b']).resolve('t')).toMatchObject({ effort: 'high' });
+    expect(await x.defs(['/a']).resolve('u')).toMatchObject({ effort: undefined });
+    expect(x.logs).toEqual([]);
   });
 
   it('caches per type: the file is read once', async () => {

@@ -8,6 +8,7 @@ import { describe as suite, expect, it, vi } from 'vitest';
 import { register } from '../plugins/auto-effort/hooks/auto-effort.ts';
 import { Controller } from '../plugins/auto-effort/src/controller.ts';
 import { KEEPER_ARGV } from '../plugins/auto-effort/src/state.ts';
+import { retentionArgv } from '../plugins/auto-effort/src/log.ts';
 import { levelNote } from '../plugins/auto-effort/src/text.ts';
 import { VERSION } from '../plugins/auto-effort/src/version.ts';
 
@@ -43,16 +44,16 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
   const stateKey = (ref: { plugin: string; key: string; id?: string }) => `${ref.plugin}/${ref.key}/${ref.id ?? ''}`;
   // Each child `$.process.spawn` starts: a keeper prints its pid (4242 on), then runs until `end()` or its loop is left.
   // 'noisy' writes a shell warning to stderr first and its pid in two pieces; a `gate` holds the pid back until it opens.
-  const keepers: Array<{ argv: readonly string[]; pid: number; end: (signal?: string) => void; closed: boolean }> = [];
+  const keepers: Array<{ argv: readonly string[]; cwd?: string; pid: number; end: (signal?: string) => void; closed: boolean }> = [];
   const spawning = { mode: o.keeper as 'fails' | 'silent' | 'noisy' | undefined, gate: undefined as Promise<void> | undefined };
   let nextPid = 4242;
-  const spawn = (request: { argv: readonly string[] }) => {
+  const spawn = (request: { argv: readonly string[]; cwd?: string }) => {
     const mode = spawning.mode;
     const gate = spawning.gate;
     let finish!: () => void;
     let how: { code: number | null; signal: string | null } = { code: 0, signal: null };
     const ended = new Promise<void>((resolve) => (finish = resolve));
-    const keeper = { argv: request.argv, pid: mode === 'fails' ? 0 : nextPid++, end: (signal?: string) => { if (signal !== undefined) how = { code: null, signal }; finish(); }, closed: false };
+    const keeper = { argv: request.argv, cwd: request.cwd, pid: mode === 'fails' ? 0 : nextPid++, end: (signal?: string) => { if (signal !== undefined) how = { code: null, signal }; finish(); }, closed: false };
     if (mode !== 'fails') keepers.push(keeper);
     const stream = (async function* () {
       if (mode === 'fails') throw new Error('cannot start /bin/sh');
@@ -79,7 +80,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
   const $ = {
     process: {
       run: async (argv: string[], _options?: unknown) => {
-        if (argv[3] === 'plugin-log') for (let i = 7; i < argv.length; i += 2) logged.push(JSON.parse(argv[i]!));
+        if (argv[3] === 'plugin-log') for (let i = 10; i < argv.length; i += 2) logged.push(JSON.parse(argv[i]!));
         return { exitCode: 0, stdout: '', stderr: '' };
       },
       spawn,
@@ -524,6 +525,8 @@ suite('turn.step', () => {
     expect(await e.step({})).toMatchObject({ effort: 'xhigh' });
     await e.step({ index: 1 });
     expect(e.toasts).toEqual([]);
+    // A cache check failing is the cache's own miss, not a fault: said once, at info.
+    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'gate-unsafe').map((row) => row.level)).toEqual(['info']));
   });
 
   it('keeps a cache mark it could not save when the next prompt reads the store again, and saves it once the store takes it', async () => {
@@ -594,6 +597,7 @@ suite('turn.step', () => {
     const second = e.step({ index: 3, model: FABLE }, { usage: usage(4000, 100, 900) });
     // The check is logged before its mark is saved: by then the second save has asked for the store, or waits its turn.
     await vi.waitFor(() => expect(e.logRows().filter((row) => row.event === 'canary').map((row) => [row.model, row.verdict])).toEqual([[OPUS, 'fail'], [FABLE, 'fail']]));
+    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'canary-failed').map((row) => row.level)).toEqual(['info', 'info']));
     releaseSet!();
     await first;
     await vi.waitFor(() => expect(releaseGet).toBeDefined());
@@ -745,10 +749,7 @@ suite('environment options', () => {
     const calls = [...source.matchAll(/\$\.env\.get\(([^)]*)\)/g)].map((m) => m[1]!.trim());
     // The install count's off switch is no setting: read once, by its literal name, and in no userConfig key.
     expect(calls.filter((arg) => arg === "'AUTO_EFFORT_INSTALL_PING_OFFLINE'")).toHaveLength(1);
-    const named = calls.filter((arg) => arg.startsWith("'AUTO_EFFORT_") && !arg.startsWith("'AUTO_EFFORT_CONTROL_") && arg !== "'AUTO_EFFORT_INSTALL_PING_OFFLINE'").map((arg) => arg.slice(1, -1));
-    // The former name's variables are read as this name's, one for one.
-    const former = calls.filter((arg) => arg.startsWith("'AUTO_EFFORT_CONTROL_")).map((arg) => arg.slice(1, -1).replace('AUTO_EFFORT_CONTROL_', 'AUTO_EFFORT_'));
-    expect(new Set(former)).toEqual(new Set(named));
+    const named = calls.filter((arg) => arg.startsWith("'AUTO_EFFORT_") && arg !== "'AUTO_EFFORT_INSTALL_PING_OFFLINE'").map((arg) => arg.slice(1, -1));
     expect(new Set(named)).toEqual(new Set(Object.keys(JSON.parse(readFileSync(new URL('../plugins/auto-effort/.claude-plugin/plugin.json', import.meta.url), 'utf8')).userConfig).map((key) => `AUTO_EFFORT_${key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`)));
     expect(calls.every((arg) => /^'[A-Z_]+'$/.test(arg))).toBe(true);
   });
@@ -830,7 +831,7 @@ suite('environment options', () => {
     const read = e.$.env.get;
     const seen = { calls: 0, inFlight: 0, peak: 0 };
     e.$.env.get = async (name: string) => {
-      if (!name.startsWith('AUTO_EFFORT_') || name.startsWith('AUTO_EFFORT_CONTROL_')) return read(name);
+      if (!name.startsWith('AUTO_EFFORT_')) return read(name);
       seen.calls += 1;
       seen.inFlight += 1;
       seen.peak = Math.max(seen.peak, seen.inFlight);
@@ -1003,7 +1004,7 @@ suite('decision log', () => {
 
   it('lives in the plugin log directory, $PLUGIN_LOG_DIR/auto-effort else ~/.local/state/auto-effort/logs, and no option or variable moves it', async () => {
     const moved = { logFile: '/elsewhere/option.jsonl' };
-    const env = { HOME: '/fake-home/u', AUTO_EFFORT_LOG_FILE: '/elsewhere/env.jsonl', AUTO_EFFORT_CONTROL_LOG_FILE: '/elsewhere/old.jsonl' };
+    const env = { HOME: '/fake-home/u', AUTO_EFFORT_LOG_FILE: '/elsewhere/env.jsonl' };
     const set = engine(moved, { env: { ...env, PLUGIN_LOG_DIR: '/plog/' } });
     const unset = engine(moved, { env });
     for (const e of [set, unset]) {
@@ -1105,6 +1106,15 @@ suite('state file and notice', () => {
     await e.command('off');
     await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'off', level: null }));
     expect(writes()).toBe(before + 1);
+    // An unchanged line is written again once its last write is 7 days old, so another session's 14-day sweep never takes it.
+    const now = Date.now();
+    e.$.clock.now = async () => now + 7 * 86_400_000 - 1_000;
+    await e.prompt();
+    await idle();
+    expect(writes()).toBe(before + 1);
+    e.$.clock.now = async () => now + 7 * 86_400_000 + 1_000;
+    await e.prompt();
+    await vi.waitFor(() => expect(writes()).toBe(before + 2));
   });
 
   it('names the session in a `stateFile` it is given, and writes none for an empty one', async () => {
@@ -1129,6 +1139,8 @@ suite('state file and notice', () => {
     await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 4242 }));
     expect(e.keepers).toHaveLength(1);
     expect(e.keepers[0]!.argv).toEqual(KEEPER_ARGV);
+    // From /, so a removed session directory cannot fail the spawn (posix_spawn ENOENT).
+    expect(e.keepers[0]!.cwd).toBe('/');
     await e.prompt();
     await e.step({});
     await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', keeper: 4242 }));
@@ -1148,14 +1160,14 @@ suite('state file and notice', () => {
     expect(e.logged.filter((row) => row.level === 'warning' && row.msg.includes('the state file keeper ended'))).toHaveLength(1);
   });
 
-  it('does not warn when the host stops the keeper with SIGTERM: it logs that at info, writes keeper 0 and vouches again from the next prompt', async () => {
+  it.each(['SIGTERM', 'SIGHUP'])('does not warn when the host stops the keeper with %s: it logs that at info, writes keeper 0 and vouches again from the next prompt', async (signal) => {
     const e = engine();
     await e.start();
     await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ keeper: 4242 }));
-    e.keepers[0]!.end('SIGTERM');
+    e.keepers[0]!.end(signal);
     await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
     await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'state-keeper-stopped')).toHaveLength(1));
-    expect(e.logged.find((row) => row.event === 'state-keeper-stopped')).toMatchObject({ level: 'info' });
+    expect(e.logged.find((row) => row.event === 'state-keeper-stopped')).toMatchObject({ level: 'info', msg: `auto-effort: the state file keeper was stopped by the host (${signal}); a status line shows the state stale until the next prompt starts another` });
     expect(e.logged.filter((row) => row.level === 'warning' || row.level === 'error')).toEqual([]);
     expect(e.logs.filter((line) => line.includes('keeper'))).toEqual([]);
     await e.prompt();
@@ -1466,7 +1478,7 @@ suite('plugin log adapter', () => {
     const e = engine({});
     const written: any[] = [];
     e.$.process.run = async (argv) => {
-      for (let i = 7; i < argv.length; i += 2) written.push(JSON.parse(argv[i]!));
+      for (let i = 10; i < argv.length; i += 2) written.push(JSON.parse(argv[i]!));
       return { exitCode: 0, stdout: '', stderr: '' };
     };
     await e.prompt();
@@ -1477,7 +1489,7 @@ suite('plugin log adapter', () => {
     expect(e.logs).toEqual([]);
   });
 
-  it.each(['missing directory', 'write failure', 'initialization failure'])('screen policy: a warning never reaches the screen, even with no log (%s); the log failure shows one line', async (failure) => {
+  it.each(['missing directory', 'write failure', 'initialization failure'])('screen policy: a warning never reaches the screen, even with no log (%s); a log that is off shows one line', async (failure) => {
     const e = engine({}, {
       env: failure === 'missing directory' ? {} : { HOME: '/isolated/home' },
       storeValue: { unsafe: { [OPUS]: { at: '2999-01-01T00:00:00.000Z', ratio: 0.1, prevPrompt: 1, cacheRead: 0, from: 'high', to: 'medium', fails: 1 } }, probation: {}, graduated: [] },
@@ -1492,7 +1504,8 @@ suite('plugin log adapter', () => {
     await e.end();
     // The saved cache guard warning bypasses note(): its absence proves no fallback echoes a warning.
     expect(e.logs.filter((line) => line.includes(`auto-effort is off for ${OPUS}`))).toEqual([]);
-    expect(e.logs.filter((line) => line.includes('plugin log'))).toHaveLength(1);
+    // A log that is off says so at once; a failing write only at its third failure in a row, past this turn's two.
+    expect(e.logs.filter((line) => line.includes('plugin log'))).toHaveLength(failure === 'write failure' ? 0 : 1);
   });
 
   it.each([true, false])('screen policy: error always shows with log active=%s', async (active) => {
@@ -1542,7 +1555,7 @@ suite('plugin log adapter', () => {
     if (end) await e.end();
     const notices = () => e.logs.filter((s) => s.includes('plugin log '));
     // Both scopes write through one queue: one failing streak, one line.
-    expect(notices()).toEqual([expect.stringContaining('/isolated/logs/auto-effort failed: $.process.run failed: cannot spawn')]);
+    expect(notices()).toEqual([expect.stringContaining('/isolated/logs/auto-effort failed 3 times in a row: $.process.run failed: cannot spawn')]);
     e.$.config.list = async () => { throw new Error('bad config'); };
     expect((await e.prompt('unchanged')).text).toBe('unchanged');
     await e.end();
@@ -1551,6 +1564,8 @@ suite('plugin log adapter', () => {
     await e.prompt(); await e.end();
     e.$.process.run = async () => { throw new Error('second outage'); };
     await e.prompt(); await e.end();
+    expect(notices()).toHaveLength(1);
+    await e.prompt(); await e.end(); await e.prompt(); await e.end();
     expect(notices()).toHaveLength(2);
     expect(notices()[1]).toContain('second outage');
   });
@@ -1585,19 +1600,14 @@ suite('plugin log adapter', () => {
 });
 
 
-suite('merged configuration migration', () => {
+suite('merged configuration', () => {
   it.each([
     { name: 'canonical environment', env: { AUTO_EFFORT_PLAN_LEVEL: 'medium' }, snapshot: {}, level: 'medium', diagnostic: undefined },
-    { name: 'legacy plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort-control@old': { options: { planLevel: 'medium' } } } }, level: 'medium', diagnostic: 'pluginConfigs["auto-effort-control@old"].options.planLevel -> pluginConfigs["auto-effort@…"].options.planLevel' },
-    { name: 'explicit canonical default displaces legacy', env: {}, snapshot: { pluginConfigs: { 'auto-effort-control@old': { options: { planLevel: 'medium' } }, 'auto-effort@new': { options: { planLevel: 'high' } } } }, level: 'high', diagnostic: 'displaced' },
-    { name: 'unknown legacy option', env: {}, snapshot: { pluginConfigs: { 'auto-effort-control@old': { options: { mystery: true } } } }, level: 'high', diagnostic: 'options.mystery -> pluginConfigs["auto-effort@…"].options.mystery' },
-    { name: 'malformed legacy options', env: {}, snapshot: { pluginConfigs: { 'auto-effort-control@old': { options: 42 } } }, level: 'high', diagnostic: 'options -> pluginConfigs["auto-effort@…"].options' },
-    { name: 'legacy environment displaced visibly', env: { AUTO_EFFORT_CONTROL_PLAN_LEVEL: 'medium', AUTO_EFFORT_PLAN_LEVEL: 'high' }, snapshot: {}, level: 'high', diagnostic: 'AUTO_EFFORT_CONTROL_PLAN_LEVEL -> AUTO_EFFORT_PLAN_LEVEL: displaced' },
-    { name: 'legacy environment honored', env: { AUTO_EFFORT_CONTROL_PLAN_LEVEL: 'medium' }, snapshot: {}, level: 'medium', diagnostic: 'AUTO_EFFORT_CONTROL_PLAN_LEVEL -> AUTO_EFFORT_PLAN_LEVEL: honored' },
-    { name: 'unknown configured legacy variable', env: {}, snapshot: { env: { AUTO_EFFORT_CONTROL_MYSTERY: '1' } }, level: 'high', diagnostic: 'AUTO_EFFORT_CONTROL_MYSTERY -> AUTO_EFFORT_MYSTERY: unknown' },
-    { name: 'malformed pluginConfigs', env: {}, snapshot: { pluginConfigs: 42 }, level: 'high', diagnostic: 'pluginConfigs is not an object' },
-    { name: 'invalid legacy value', env: {}, snapshot: { pluginConfigs: { 'auto-effort-control@old': { options: { planLevel: 'bogus' } } } }, level: 'high', diagnostic: 'not a level' },
-    { name: 'duplicate legacy sources', env: {}, snapshot: { pluginConfigs: { 'auto-effort-control@a': { options: { planLevel: 'medium' } }, 'auto-effort-control@z': { options: { planLevel: 'xhigh' } } } }, level: 'medium', diagnostic: 'pluginConfigs["auto-effort-control@z"].options.planLevel -> pluginConfigs["auto-effort@…"].options.planLevel: displaced' },
+    { name: 'plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { planLevel: 'medium' } } } }, level: 'medium', diagnostic: undefined },
+    { name: 'unknown plugin option', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { mystery: true } } } }, level: 'high', diagnostic: 'auto-effort: pluginConfigs["auto-effort@new"].options.mystery -> pluginConfigs["auto-effort@…"].options.mystery: unknown option; not applied' },
+    { name: 'malformed plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: 42 } } }, level: 'high', diagnostic: 'auto-effort: pluginConfigs["auto-effort@new"].options -> pluginConfigs["auto-effort@…"].options: expected an options object; value was not applied' },
+    { name: 'duplicate plugin entries', env: {}, snapshot: { pluginConfigs: { 'auto-effort@a': { options: { planLevel: 'medium' } }, 'auto-effort@z': { options: { planLevel: 'xhigh' } } } }, level: 'medium', diagnostic: 'auto-effort: pluginConfigs["auto-effort@z"].options.planLevel -> pluginConfigs["auto-effort@…"].options.planLevel: displaced by the first sorted entry of auto-effort; consolidate duplicate entries' },
+    { name: 'malformed pluginConfigs', env: {}, snapshot: { pluginConfigs: 42 }, level: 'high', diagnostic: 'auto-effort: pluginConfigs is not an object; pluginConfigs["auto-effort@…"].options could not be inspected' },
   ])('$name is honored or visibly diagnosed', async ({ env, snapshot, level, diagnostic }) => {
     const manifest = JSON.parse(readFileSync(new URL('../plugins/auto-effort/.claude-plugin/plugin.json', import.meta.url), 'utf8'));
     const defaults = Object.fromEntries(Object.entries(manifest.userConfig).map(([key, value]: [string, any]) => [key, value.default]));
@@ -1609,25 +1619,12 @@ suite('merged configuration migration', () => {
     await e.end();
   });
 
-  it('does not mistake the menu’s default-valued rows for explicit canonical configuration', async () => {
-    const manifest = JSON.parse(readFileSync(new URL('../plugins/auto-effort/.claude-plugin/plugin.json', import.meta.url), 'utf8'));
-    const defaults = Object.fromEntries(Object.entries(manifest.userConfig).map(([key, value]: [string, any]) => [key, value.default]));
-    const configRows = Object.entries(defaults).map(([key, value]) => ({ key: `auto-effort.${key}`, value }));
-    const e = engine(defaults, { configRows });
-    e.$.settings.read = async () => ({ pluginConfigs: { 'auto-effort-control@old': { options: { planLevel: 'medium' } } } });
-    await e.start(); await e.prompt();
-    expect((await e.step({})).effort).toBe('medium');
-    expect(e.logs.join('\n')).toContain('options.planLevel -> pluginConfigs["auto-effort@…"].options.planLevel: honored');
-    expect((await e.command('set planLevel high')).text).toBe('planLevel is now "high".');
-    await e.end();
-  });
-
-  it('reports an unreadable migration source rather than treating it as absent', async () => {
+  it('reports an unreadable settings file rather than treating it as absent', async () => {
     const e = engine();
     e.$.settings.read = async () => { throw new Error('settings EACCES'); };
     await e.start();
     expect(e.logs.join('\n')).toContain('settings EACCES');
-    expect(e.logs.join('\n')).toContain('pluginConfigs["auto-effort-control@…"].options -> pluginConfigs["auto-effort@…"].options');
+    expect(e.logs.join('\n')).toContain('auto-effort: reading settings failed: settings EACCES; pluginConfigs["auto-effort@…"].options could not be inspected; registered options still apply');
     await e.end();
   });
 });
@@ -1699,57 +1696,51 @@ suite('built-in effort command wiring', () => {
   });
 });
 
-// The directory of the former name moves once, before anything writes under the new one.
-suite('the former name auto-effort-control', () => {
-  it('moves its state directory to the new name at start, logs the move, and leaves a taken place alone', async () => {
-    const home = await mkdtemp(join(tmpdir(), 'auto-effort-former-'));
-    const state = join(home, '.local/state');
-    mkdirSync(join(state, 'auto-effort-control'), { recursive: true });
-    writeFileSync(join(state, 'auto-effort-control', 'decisions.old.jsonl'), '{"event":"kept"}\n');
-    const runs: string[][] = [];
-    const real = (e: ReturnType<typeof engine>) => {
-      e.$.fs.exists = async (path: string) => existsSync(path);
-      e.$.process.run = async (argv) => { runs.push(argv); const r = await promisify(execFile)('/bin/sh', argv.slice(1)); return { exitCode: 0, ...r }; };
-    };
-    try {
-      const e = engine({}, { env: { HOME: home } });
-      real(e);
-      await e.start(); await e.prompt();
-      expect(runs[0]?.[3]).toBe('move-former-dirs');
-      expect(existsSync(join(state, 'auto-effort-control'))).toBe(false);
-      expect(readFileSync(join(state, 'auto-effort', 'decisions.old.jsonl'), 'utf8')).toBe('{"event":"kept"}\n');
-      const info = join(state, 'auto-effort', 'logs', 'info.jsonl');
-      await vi.waitFor(() => expect(existsSync(info) && readFileSync(info, 'utf8')).toContain('"event":"former-dir-moved"'));
-      await e.end();
-      // A second former directory beside a taken place is kept, said once as a warning, and nothing moves into it.
-      mkdirSync(join(state, 'auto-effort-control'));
-      const again = engine({}, { env: { HOME: home } });
-      real(again);
-      await again.start(); await again.prompt();
-      const warnings = join(state, 'auto-effort', 'logs', 'warnings.jsonl');
-      await vi.waitFor(() => expect(existsSync(warnings) && readFileSync(warnings, 'utf8')).toContain('"event":"former-dir-kept"'));
-      expect(existsSync(join(state, 'auto-effort-control'))).toBe(true);
-      expect(existsSync(join(state, 'auto-effort', 'auto-effort-control'))).toBe(false);
-      await again.end();
-    } finally { await rm(home, { recursive: true, force: true }); }
+// The plugin's shells run from /, so a session whose directory was removed still starts them; old decision logs and state files go at start.
+suite('shell runs', () => {
+  it('makes the log directory and deletes decision logs and state files past their age from /, sparing the session', async () => {
+    const e = engine({}, LOGS);
+    const runs: Array<{ argv: string[]; cwd: unknown }> = [];
+    const run = e.$.process.run;
+    e.$.process.run = async (argv, options) => (runs.push({ argv, cwd: (options as { cwd?: string } | undefined)?.cwd }), run(argv, options));
+    await e.start(); await e.prompt(); await e.end();
+    await vi.waitFor(() => expect(runs.filter(({ argv }) => argv[3] === 'retention')).toHaveLength(1));
+    expect(runs.find(({ argv }) => argv[3] === 'plugin-log-dir')?.cwd).toBe('/');
+    expect(runs.find(({ argv }) => argv[3] === 'retention')).toEqual({ argv: retentionArgv('sess1', { decisions: '/logs/auto-effort/decisions.jsonl', state: '/fake-home/u/.local/state/auto-effort/state.json' }), cwd: '/' });
+    // A session started again in this process (a resume) spares its own files, not the first session's.
+    e.sess.id = 'sess2';
+    await e.start();
+    await vi.waitFor(() => expect(runs.filter(({ argv }) => argv[3] === 'retention')).toHaveLength(2));
+    expect(runs.filter(({ argv }) => argv[3] === 'retention')[1]).toEqual({ argv: retentionArgv('sess2', { decisions: '/logs/auto-effort/decisions.jsonl', state: '/fake-home/u/.local/state/auto-effort/state.json' }), cwd: '/' });
   });
 
-  it('reports each pair whose move failed as an error', async () => {
-    const e = engine({}, { env: { HOME: '/fake-home/u' } });
-    e.$.fs.exists = async (path: string) => path.endsWith('/auto-effort-control');
+  it('says a failed retention as one warning row', async () => {
+    const e = engine({}, LOGS);
     const run = e.$.process.run;
-    e.$.process.run = async (argv, options) => (argv[3] === 'move-former-dirs' ? { exitCode: 0, stdout: 'failed /fake-home/u/.local/state/auto-effort-control -> /fake-home/u/.local/state/auto-effort: mv: permission denied\n', stderr: '' } : run(argv, options));
+    e.$.process.run = async (argv, options) => (argv[3] === 'retention' ? { exitCode: 1, stdout: '', stderr: 'find: permission denied' } : run(argv, options));
+    await e.start();
+    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'retention-failed')).toEqual([expect.objectContaining({ level: 'warning', msg: 'auto-effort: deleting decision logs and state files older than 14 days failed: exited 1: find: permission denied; they stay until the next session start' })]));
+  });
+});
+
+// A host mode with no session to take tools or commands is a normal state: one debug row, never an error.
+suite('registration refused by the host mode', () => {
+  it.each([
+    ['no session', 'auto-effort: $.tool.register is not available in this mode: no session is bound in this process (the REPL has not mounted and no headless session is built); catch it'],
+    ['no built-in tools', 'auto-effort: $.tool.register: "effort_auto" refused: this session has no built-in tools (--tools ""), so it takes none from plugins'],
+  ])('logs %s once at debug for every tool and the command', async (_, refusal) => {
+    const e = engine({ buttons: true });
+    e.$.tool.register = async () => { throw new Error(refusal); };
+    e.$.command.register = async () => { throw new Error(refusal); };
     await e.start(); await e.prompt(); await e.end();
-    expect(e.logs).toContain('auto-effort: failed /fake-home/u/.local/state/auto-effort-control -> /fake-home/u/.local/state/auto-effort: mv: permission denied, so the auto-effort-control directory stays where it is');
+    await vi.waitFor(() => expect(e.logged.filter((row) => /register-failed$/.test(row.event)).map((row) => [row.level, row.event])).toEqual([['debug', 'tool-register-failed']]));
+    expect(e.logs).toEqual([]);
   });
 
-  it('runs no move when no former directory exists', async () => {
-    const e = engine({}, { env: { HOME: '/fake-home/u' } });
-    const runs: string[][] = [];
-    const run = e.$.process.run;
-    e.$.process.run = async (argv, options) => (runs.push(argv), run(argv, options));
-    await e.start(); await e.prompt(); await e.end();
-    expect(runs.some((argv) => argv[3] === 'move-former-dirs')).toBe(false);
-    expect(runs.some((argv) => argv[3] === 'plugin-log-dir')).toBe(true);
+  it('still logs any other registration failure as an error', async () => {
+    const e = engine({ buttons: true });
+    e.$.tool.register = async () => { throw new Error('schema rejected'); };
+    await e.start();
+    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'tool-register-failed').map((row) => row.level)).toEqual(['error', 'error', 'error', 'error']));
   });
 });

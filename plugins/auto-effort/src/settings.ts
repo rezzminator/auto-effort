@@ -7,8 +7,6 @@ import { normalizeModel } from './model';
 import { clip, quote } from './text';
 
 export const PLUGIN = 'auto-effort';
-/** The plugin's name from 1.0.0 to 2.0.0: its settings, variables and state directory are migrated, never dropped. */
-export const FORMER = 'auto-effort-control';
 
 export type ModelStatus = 'allow' | 'probation' | 'deny';
 export type UnknownModels = 'off' | ModelStatus;

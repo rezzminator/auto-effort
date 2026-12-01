@@ -76,6 +76,5 @@ export function statusText(input: { view: View; settings: Settings; errors: read
   if (errors.length > 0) lines.push('option errors:', ...errors.map((line) => `  ${line}`));
   lines.push(`settings (${settingsFrom}): ${SETTING_KEYS.map((key) => `${key}=${show(settings[key])}`).join(' ')}`);
   lines.push(`change one: /auto-effort set <key> <value>, /config, or pluginConfigs["${PLUGIN}@<marketplace>"].options in settings.json (key "${PLUGIN}@inline" when loaded with --plugin-dir)`);
-  lines.push('environment migration: checks known legacy names and settings.env only; this engine cannot enumerate other OS variables (AUTO_EFFORT_CONTROL_* / EFFORT_LIVE_CONTROL_* -> AUTO_EFFORT_*).');
   return lines.join('\n');
 }
