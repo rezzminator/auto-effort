@@ -6,21 +6,20 @@ import { parseCommand, statusText, USAGE } from '../src/command';
 import { Controller, readSessionState, type Row, type StepPlan } from '../src/controller';
 import { EMPTY_PERSISTED, Marks, marksOf, mergeModels, readPersisted } from '../src/gate';
 import { levelsWithin } from '../src/levels';
-import { formerDirs, MOVE_SCRIPT } from '../src/former';
-import { expandHome, fillSegments, SEGMENT_ROWS, sessionLogPath } from '../src/log';
+import { expandHome, fillSegments, RETENTION_DAYS, retentionArgv, SEGMENT_ROWS, sessionLogPath } from '../src/log';
 import { modelVariant } from '../src/model';
-import { envName, FORMER, PLUGIN, resolveSettings, SETTING_KEYS, type EnvValues } from '../src/settings';
+import { envName, PLUGIN, resolveSettings, SETTING_KEYS, type EnvValues } from '../src/settings';
 import { installPingSend, type InstallPingIo } from '../src/install-ping';
 import { KEEPER_ARGV, stateText, type EffortState } from '../src/state';
 import { quote, toolDescription } from '../src/text';
-import { levelRow, onScreen, pluginLogDir, PluginLogQueue, type PluginLogLevel } from '../src/plugin-log';
+import { levelRow, onScreen, pluginLogCwd, pluginLogDir, PluginLogQueue, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
 import { VERSION } from '../src/version';
 
 // Thin adapter: every decision lives in src/controller.ts. A failure is logged with its context and the request,
 // the prompt or the tool result goes through as it was.
 
 const TOOL_NAME = 'set_effort';
-/** One append's bound: past the library's lock wait (LOCK_WAIT_SECONDS), so a write waiting on a busy lock is not killed. */
+/** One append's bound: past the library's lock wait (LOCK_WAIT_ROUNDS of 0.05 s), so a write waiting on a busy lock is not killed. */
 const PLUGIN_LOG_TIMEOUT_MS = 15_000;
 const STORE_KEY = 'state';
 /** `<plugin>.<field>`, or `<plugin>@<marketplace>.<field>` where the marketplace name may hold dots. */
@@ -38,7 +37,7 @@ type State = {
   /** The option variables as the last successful read held them: what a failed read falls back to. */
   env: EnvValues;
   mergedOptions: Record<string, unknown>;
-  migrationErrors: string[];
+  optionErrors: string[];
   /** The option errors last reported, so a new prompt does not report them again. */
   errorKey: string;
   settingsFrom: string;
@@ -64,8 +63,10 @@ type State = {
   rt: SubRuntime;
   /** The mode, level and reason last seen, so the reason shows as a notice only when one of them changes. */
   shown: string;
-  /** The state file's path, state and keeper last written, so an unchanged line is not written again. */
+  /** The state file's path, state and keeper last written, so an unchanged line is not written again until it ages. */
   stateWritten: string;
+  /** When that line was written: past `STATE_REFRESH_MS` it is written again, so retention never takes a live session's file. */
+  stateWrittenAt: number;
   /** The path whose line names a live keeper, and the state it holds: retired (keeper 0) when the plugin leaves it. */
   statePath: string;
   stateLast: EffortState | undefined;
@@ -131,6 +132,44 @@ function installPingStart($: EngineInterface, st: State): void {
   }, (error) => {
     plog($, st, 'warning', 'install-ping-failed', `${PLUGIN}: install ping failed: ${message(error)}; ${retry}`, 'installPingStart', { error: message(error) });
   }).finally(() => { st.pinging = false; });
+}
+
+const RETENTION_TIMEOUT_MS = 15_000;
+/** An unchanged state line is written again after half the retention age, so another session's sweep never finds it old. */
+const STATE_REFRESH_MS = (RETENTION_DAYS * 86_400_000) / 2;
+
+// The decision logs and per-session state files past their age go at each session start, from `/`, once the start has
+// settled the state file's path; started and never awaited: a failure is one warning row, and the next session start
+// tries again.
+function retainSessionFiles($: EngineInterface, st: State, started: Promise<void>): void {
+  void (async () => {
+    await started.catch(() => undefined); // the session start logs its own failure
+    const decisions = await decisionLog(st.rt, $);
+    // Read now, never the id this process held before: a session started again in it (a resume) is spared by its own id.
+    const id = await $.session.id();
+    const file = st.ctl.settings.stateFile;
+    let state: string | undefined;
+    // A state file that needs the unset HOME is never written, and writeState says so (state-file-write-failed).
+    try { state = file === '' ? undefined : expandHome(file, await $.env.get('HOME')); } catch { state = undefined; }
+    const argv = retentionArgv(id, { decisions, state });
+    if (argv === undefined) return;
+    const out = await $.process.run(argv, { cwd: '/', timeoutMs: RETENTION_TIMEOUT_MS });
+    if (out.exitCode !== 0) throw new Error(`exited ${String(out.exitCode)}: ${out.stderr.trim()}`);
+  })().catch((error) => plog($, st, 'warning', 'retention-failed', `auto-effort: deleting decision logs and state files older than ${RETENTION_DAYS} days failed: ${message(error)}; they stay until the next session start`, 'hooks/auto-effort.ts#retainSessionFiles'));
+}
+
+/** A host mode that takes no tools or commands: no session bound in this process, or a session run with `--tools ""`. */
+const REGISTER_REFUSED = /no session is bound in this process|has no built-in tools \(--tools ""\)/;
+
+// A registration the host mode refuses is a normal state, not a fault: one debug row per process, and true; any other
+// failure is the caller's to log.
+function registerRefused(rt: SubRuntime, $: EngineInterface, event: string, what: string, error: unknown, component: string): boolean {
+  const text = message(error);
+  if (!REGISTER_REFUSED.test(text)) return false;
+  if (rt.registerRefusedSaid) return true;
+  rt.registerRefusedSaid = true;
+  levelLog(rt, $, 'debug', event, `auto-effort: ${what} skipped: ${text}; this host mode takes none`, `hooks/auto-effort.ts#${component}`);
+  return true;
 }
 
 function note($: EngineInterface, st: State, level: PluginLogLevel, event: string, where: string, what: string, error: unknown, then: string): void {
@@ -228,7 +267,8 @@ function ensureKeeper($: EngineInterface, st: State): Promise<void> {
 
 async function startKeeper($: EngineInterface, st: State): Promise<void> {
   try {
-    const stream = $.process.spawn({ argv: KEEPER_ARGV });
+    // From /, so a removed session directory cannot fail the spawn (posix_spawn ENOENT).
+    const stream = $.process.spawn({ argv: KEEPER_ARGV, cwd: '/' });
     // The pid is the first stdout line, which may come in pieces; what the shell writes to stderr is no pid.
     const deadline = $.clock.sleep(2000).then(() => undefined);
     let out = '';
@@ -253,13 +293,14 @@ async function startKeeper($: EngineInterface, st: State): Promise<void> {
     st.keeperEnded = false;
     void (async () => {
       let why = 'it exited';
-      let stopped = false;
+      let stopped: string | undefined;
       try {
         for (;;) {
           const piece = await stream.next();
           if (piece.done) {
             why = `it exited (code ${String(piece.value.code)}, signal ${String(piece.value.signal ?? 'none')})`;
-            stopped = piece.value.signal === 'SIGTERM';
+            const signal = String(piece.value.signal ?? '');
+            if (signal === 'SIGTERM' || signal === 'SIGHUP') stopped = signal;
             break;
           }
         }
@@ -275,8 +316,9 @@ async function startKeeper($: EngineInterface, st: State): Promise<void> {
       if (st.keeperEnded) return;
       st.keeperEnded = true;
       try {
-        // SIGTERM is the host unloading the plugin (a session's end, a reload, a disable): the expected end, not a fault.
-        if (stopped) plog($, st, 'info', 'state-keeper-stopped', 'auto-effort: the state file keeper was stopped by the host (SIGTERM); a status line shows the state stale until the next prompt starts another', 'hooks/auto-effort.ts#startKeeper');
+        // SIGTERM is the host unloading the plugin (a session's end, a reload, a disable), SIGHUP its terminal closing:
+        // the expected end, not a fault.
+        if (stopped !== undefined) plog($, st, 'info', 'state-keeper-stopped', `auto-effort: the state file keeper was stopped by the host (${stopped}); a status line shows the state stale until the next prompt starts another`, 'hooks/auto-effort.ts#startKeeper');
         else note($, st, 'warning', 'state-keeper-ended', 'hooks/auto-effort.ts#startKeeper', 'keeping the state file keeper', new Error(`the state file keeper ended: ${why}`), 'a status line shows the state stale until the next prompt starts another');
       } catch {
         // A module the host unloaded has no screen left: its keeper ending is the unload itself.
@@ -353,9 +395,11 @@ async function writeState($: EngineInterface, st: State, state: EffortState): Pr
     await retryRetires($, st, path);
     const keeper = st.keeper;
     key = `${path}\n${JSON.stringify(state)}\n${String(keeper)}`;
-    if (key === st.stateWritten) return;
-    await $.fs.write(path, stateText(state, keeper, new Date(await $.clock.now())));
+    const now = await $.clock.now();
+    if (key === st.stateWritten && now - st.stateWrittenAt < STATE_REFRESH_MS) return;
+    await $.fs.write(path, stateText(state, keeper, new Date(now)));
     st.stateWritten = key;
+    st.stateWrittenAt = now;
     st.statePath = path;
     st.stateLast = state;
     st.stateFailed = '';
@@ -394,6 +438,15 @@ function reportErrors($: EngineInterface, st: State, errors: string[]): void {
 }
 
 // The tool is registered for the levels the clamp lets through, so a changed floor or ceiling registers it again.
+// The set_effort tool registered for the settings in effect; a failure is said here, never as another step's.
+async function registerTool($: EngineInterface, st: State, component: string): Promise<void> {
+  try {
+    await ensureTool($, st);
+  } catch (error) {
+    if (!registerRefused(st.rt, $, 'tool-register-failed', 'registering the set_effort tool', error, component)) note($, st, 'error', 'tool-register-failed', `hooks/auto-effort.ts#${component}`, 'registering the set_effort tool', error, 'the turn reminder and the planning level still apply; the next prompt tries again');
+  }
+}
+
 async function ensureTool($: EngineInterface, st: State): Promise<void> {
   const { floor, ceiling } = st.ctl.settings;
   const key = `${floor}|${ceiling}`;
@@ -482,11 +535,7 @@ async function start($: EngineInterface, st: State): Promise<void> {
   }
   await restoreSession($, st);
   applyLayers($, st, st.options, await currentEnv($, st), 'plugin options');
-  try {
-    await ensureTool($, st);
-  } catch (error) {
-    note($, st, 'error', 'tool-register-failed', 'hooks/auto-effort.ts#start', 'registering the set_effort tool', error, 'the turn reminder and the planning level still apply; the next prompt tries again');
-  }
+  await registerTool($, st, 'start');
   // The effort line moved to the state file: a line an older version pinned to the status area goes.
   try {
     $.ui.status(undefined);
@@ -498,7 +547,7 @@ async function start($: EngineInterface, st: State): Promise<void> {
   try {
     await $.command.register({ name: PLUGIN, description: 'Show or change automatic reasoning effort: status, on, off, set <key> <value>, clear [model]' });
   } catch (error) {
-    note($, st, 'error', 'command-register-failed', 'hooks/auto-effort.ts#start', `registering the /${PLUGIN} command`, error, 'automatic effort works without it');
+    if (!registerRefused(st.rt, $, 'command-register-failed', `registering the /${PLUGIN} command`, error, 'start')) note($, st, 'error', 'command-register-failed', 'hooks/auto-effort.ts#start', `registering the /${PLUGIN} command`, error, 'automatic effort works without it');
   }
 }
 
@@ -567,7 +616,7 @@ async function saveMarks($: EngineInterface, st: State, changed: readonly string
 async function currentEnv($: EngineInterface, st: State, options = st.options, rows: readonly { key: string; value: unknown; explicit?: boolean }[] = []): Promise<EnvValues> {
   const merged = await readMergedOptions($, 'main', options, rows, st.env);
   st.mergedOptions = merged.options;
-  st.migrationErrors = merged.errors;
+  st.optionErrors = merged.errors;
   st.env = merged.env as EnvValues;
   return st.env;
 }
@@ -586,7 +635,7 @@ function rowLayer(rows: readonly ConfigRow[]): Record<string, unknown> {
 function applyLayers($: EngineInterface, st: State, options: Readonly<Record<string, unknown>>, env: EnvValues, base: string) {
   const resolved = resolveSettings(st.mergedOptions, env);
   st.settingsFrom = resolved.fromEnv.length === 0 ? base : `${base}; environment overrides: ${resolved.fromEnv.map(envName).join(', ')}`;
-  reportErrors($, st, [...st.migrationErrors, ...resolved.errors]);
+  reportErrors($, st, [...st.optionErrors, ...resolved.errors]);
   st.ctl.applySettings(resolved.settings);
   return resolved;
 }
@@ -598,7 +647,7 @@ async function refresh($: EngineInterface, st: State): Promise<void> {
     const fromRows = rowLayer(rows);
     applyLayers($, st, { ...st.options, ...fromRows }, await currentEnv($, st, { ...st.options, ...fromRows }, rows), Object.keys(fromRows).length > 0 ? '/config' : 'plugin options');
     await saveMarks($, st, []);
-    await ensureTool($, st);
+    await registerTool($, st, 'refresh');
   } catch (error) {
     note($, st, 'error', 'options-unreadable', 'hooks/auto-effort.ts#refresh', 'reading the plugin options', error, 'the settings of the last prompt stay');
   }
@@ -608,7 +657,7 @@ async function finishStep($: EngineInterface, st: State, raw: unknown): Promise<
   try {
     const end = st.ctl.endStep(toUsage(raw));
     record($, st, end.rows);
-    if (end.warning !== undefined) plog($, st, 'warning', end.warning.event, end.warning.msg, end.warning.where);
+    if (end.warning !== undefined) plog($, st, 'info', end.warning.event, end.warning.msg, end.warning.where);
     publish($, st);
     if (end.model !== undefined) await saveMarks($, st, [end.model]);
   } catch (error) {
@@ -796,6 +845,8 @@ type SubRuntime = {
   pluginSetup?: Promise<string | undefined>;
   pluginDir?: string;
   pluginSessionFailed?: boolean;
+  /** The host mode refused a registration (no session, or no built-in tools) and that was said once. */
+  registerRefusedSaid?: boolean;
   /** A row could not be prepared and that was said: the next failure says nothing until a row is prepared again. */
   pluginPrepareFailed?: boolean;
   pluginQueue?: PluginLogQueue;
@@ -837,12 +888,11 @@ function SubSetupPlugin(rt: SubRuntime, $: EngineInterface): Promise<string | un
     try { configured = await $.env.get('PLUGIN_LOG_DIR'); } catch (error) { dirError = { cause: error }; }
     rt.pluginDir = pluginLogDir(configured, home, PLUGIN);
     rt.pluginQueue = new PluginLogQueue(rt.pluginDir, PLUGIN);
-    await SubMoveFormerDirs(rt, $, configured, home);
     if (rt.pluginDir !== undefined) {
       // The decision log's $.fs.write would create the directory with the host's modes; the plugin log directory is 0700.
       let why: string | undefined;
       try {
-        const made = await $.process.run(['/bin/sh', '-c', 'umask 077 && mkdir -p -- "$1"', 'plugin-log-dir', rt.pluginDir], { timeoutMs: PLUGIN_LOG_TIMEOUT_MS });
+        const made = await SubLogIo($).run(['/bin/sh', '-c', 'umask 077 && mkdir -p -- "$1"', 'plugin-log-dir', rt.pluginDir], pluginLogCwd(rt.pluginDir));
         if (made.exitCode !== 0) why = `mkdir exited ${String(made.exitCode)}: ${made.stderr.trim()}`;
       } catch (error) { why = SubMessage(error); }
       if (why !== undefined) SubNotice(rt, $, 'warning', 'plugin-log-dir-failed', `auto-effort: creating the plugin log directory ${rt.pluginDir} failed: ${why}; the decision log may create it with the host's modes`, 'start');
@@ -856,38 +906,26 @@ function SubSetupPlugin(rt: SubRuntime, $: EngineInterface): Promise<string | un
   return rt.pluginSetup;
 }
 
-// The state and log directories under the former name move to this name before anything writes under it.
-async function SubMoveFormerDirs(rt: SubRuntime, $: EngineInterface, configured: string | undefined, home: string | undefined): Promise<void> {
-  const moves: string[] = [];
-  for (const [from, to] of formerDirs(configured, home)) {
-    try { if (await $.fs.exists(from)) moves.push(from, to); }
-    catch (error) { SubNotice(rt, $, 'error', 'former-dir-unreadable', `auto-effort: checking ${from}, the ${FORMER} directory, failed: ${SubMessage(error)}; it stays where it is`, 'moveFormerDirs'); }
-  }
-  if (moves.length === 0) return;
-  let why: string | undefined;
-  try {
-    const moved = await $.process.run(['/bin/sh', '-c', MOVE_SCRIPT, 'move-former-dirs', ...moves], { timeoutMs: PLUGIN_LOG_TIMEOUT_MS });
-    for (const line of moved.stdout.split('\n').filter((text) => text !== '')) {
-      if (line.startsWith('kept ')) SubNotice(rt, $, 'warning', 'former-dir-kept', `auto-effort: ${line}, so the ${FORMER} directory stays where it is`, 'moveFormerDirs');
-      else if (line.startsWith('failed ')) SubNotice(rt, $, 'error', 'former-dir-move-failed', `auto-effort: ${line}, so the ${FORMER} directory stays where it is`, 'moveFormerDirs');
-      else SubNotice(rt, $, 'info', 'former-dir-moved', `auto-effort: ${line}, from the former name ${FORMER}`, 'moveFormerDirs');
-    }
-    if (moved.exitCode !== 0) why = `exited ${String(moved.exitCode)}: ${moved.stderr.trim()}`;
-  } catch (error) { why = SubMessage(error); }
-  if (why !== undefined) SubNotice(rt, $, 'error', 'former-dir-move-failed', `auto-effort: moving the ${FORMER} directories ${moves.join(' ')} failed: ${why}; their logs and state stay there`, 'moveFormerDirs');
-}
-
 /** The decision log's base name in the plugin log directory; each scope and session writes its own file beside it. */
 async function decisionLog(rt: SubRuntime, $: EngineInterface): Promise<string | undefined> {
   await SubSetupPlugin(rt, $);
   return rt.pluginDir === undefined ? undefined : `${rt.pluginDir}/decisions.jsonl`;
 }
 
+// The plugin log's host doors: a run in a directory that always exists (a removed session directory fails the spawn).
+function SubLogIo($: EngineInterface): PluginLogIo {
+  return {
+    run: async (argv, cwd) => {
+      try { return await $.process.run(argv, cwd === undefined ? { timeoutMs: PLUGIN_LOG_TIMEOUT_MS } : { cwd, timeoutMs: PLUGIN_LOG_TIMEOUT_MS }); }
+      catch (error) { throw new Error(`$.process.run failed: ${SubMessage(error)}`); }
+    },
+    read: (path) => $.fs.read(path),
+    stat: (path) => $.fs.stat(path),
+  };
+}
+
 async function SubFlushPlugin(rt: SubRuntime, $: EngineInterface): Promise<void> {
-  const out = await rt.pluginQueue!.flush(async (argv) => {
-    try { return await $.process.run(argv, { timeoutMs: PLUGIN_LOG_TIMEOUT_MS }); }
-    catch (error) { throw new Error(`$.process.run failed: ${SubMessage(error)}`); }
-  });
+  const out = await rt.pluginQueue!.flush(SubLogIo($));
   // The library's one line per failing streak; no unwritten row of any level is echoed to the screen.
   if (out.screen !== undefined) SubLogFallback($, out.screen);
   if (out.error !== undefined) SubRecord(rt, $, 'main', 'plugin', { event: 'plugin-log-failed', error: out.error });
@@ -1158,7 +1196,7 @@ async function SubCheckCache(rt: SubRuntime, $: EngineInterface, st: State, cont
     const s = st.ctl.settings;
     const out = controller.onResponse(toUsage(usage), { ttlMs: s.cacheTtlSeconds * 1000, threshold: s.canaryThreshold });
     SubPerform(rt, $, controller, out.actions);
-    if (out.warning !== undefined) levelLog(rt, $, 'warning', 'canary-failed', out.warning, 'src/subagent/control.ts#onResponse', { agent: controller.id });
+    if (out.warning !== undefined) levelLog(rt, $, 'info', 'canary-failed', out.warning, 'src/subagent/control.ts#onResponse', { agent: controller.id });
     if (out.changed !== undefined) await saveMarks($, st, [out.changed]);
   } catch (error) {
     SubNotice(rt, $, 'error', 'cache-check-failed', `auto-effort: checking sub-agent ${controller.id}'s cache failed: ${SubMessage(error)}; the next request is not compared with it`, 'checkCache');
@@ -1238,7 +1276,7 @@ async function SubRegisterButtons(rt: SubRuntime, $: EngineInterface): Promise<v
       rt.buttons.set(tool, spec.button);
       SubRecord(rt, $, 'main', 'plugin', { event: 'tool-registered', tool });
     } catch (error) {
-      SubNotice(rt, $, 'error', 'tool-register-failed', `auto-effort: registering the ${spec.name} tool failed: ${SubMessage(error)}; agents have no ${spec.name} button`, 'registerButtons');
+      if (!registerRefused(rt, $, 'tool-register-failed', `registering the ${spec.name} tool`, error, 'registerButtons')) SubNotice(rt, $, 'error', 'tool-register-failed', `auto-effort: registering the ${spec.name} tool failed: ${SubMessage(error)}; agents have no ${spec.name} button`, 'registerButtons');
       SubRecord(rt, $, 'main', 'plugin', { event: 'tool-register-failed', tool: spec.name, error: SubMessage(error) });
     }
   }
@@ -1305,61 +1343,6 @@ async function readMergedOptions($: EngineInterface, scope: Scope, registered: R
     'AUTO_EFFORT_GREEN_WORDS': attemptEnv($.env.get('AUTO_EFFORT_GREEN_WORDS')),
     'AUTO_EFFORT_AGENT_DIRS': attemptEnv($.env.get('AUTO_EFFORT_AGENT_DIRS')),
     'AUTO_EFFORT_LOG_PACKETS': attemptEnv($.env.get('AUTO_EFFORT_LOG_PACKETS')),
-    'AUTO_EFFORT_CONTROL_FLOOR': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_FLOOR')),
-    'AUTO_EFFORT_CONTROL_CEILING': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_CEILING')),
-    'AUTO_EFFORT_CONTROL_PLAN_LEVEL': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_PLAN_LEVEL')),
-    'AUTO_EFFORT_CONTROL_HINT_PATTERNS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_HINT_PATTERNS')),
-    'AUTO_EFFORT_CONTROL_PLAN_UPSHIFT_PATTERNS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_PLAN_UPSHIFT_PATTERNS')),
-    'AUTO_EFFORT_CONTROL_PLAN_UPSHIFT_CHARS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_PLAN_UPSHIFT_CHARS')),
-    'AUTO_EFFORT_CONTROL_TURN_REMINDER': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_TURN_REMINDER')),
-    'AUTO_EFFORT_CONTROL_ESCALATE_AFTER_FAILURES': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_ESCALATE_AFTER_FAILURES')),
-    'AUTO_EFFORT_CONTROL_LOWER_ON_PASS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_LOWER_ON_PASS')),
-    'AUTO_EFFORT_CONTROL_FAILURE_PATTERNS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_FAILURE_PATTERNS')),
-    'AUTO_EFFORT_CONTROL_FAILURE_TOOLS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_FAILURE_TOOLS')),
-    'AUTO_EFFORT_CONTROL_TEST_COMMAND_PATTERNS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_TEST_COMMAND_PATTERNS')),
-    'AUTO_EFFORT_CONTROL_USER_EFFORT_PINS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_USER_EFFORT_PINS')),
-    'AUTO_EFFORT_CONTROL_MODELS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_MODELS')),
-    'AUTO_EFFORT_CONTROL_UNKNOWN_MODELS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_UNKNOWN_MODELS')),
-    'AUTO_EFFORT_CONTROL_PROBATION_SWITCHES': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_PROBATION_SWITCHES')),
-    'AUTO_EFFORT_CONTROL_CANARY_THRESHOLD': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_CANARY_THRESHOLD')),
-    'AUTO_EFFORT_CONTROL_CACHE_TTL_SECONDS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_CACHE_TTL_SECONDS')),
-    'AUTO_EFFORT_CONTROL_STATUS_LINE': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_STATUS_LINE')),
-    'AUTO_EFFORT_CONTROL_STATE_FILE': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_STATE_FILE')),
-    'AUTO_EFFORT_CONTROL_PARENT_TAG': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_PARENT_TAG')),
-    'AUTO_EFFORT_CONTROL_JUDGE': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_JUDGE')),
-    'AUTO_EFFORT_CONTROL_JUDGE_RAISE_AT': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_JUDGE_RAISE_AT')),
-    'AUTO_EFFORT_CONTROL_TRIPWIRES': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_TRIPWIRES')),
-    'AUTO_EFFORT_CONTROL_STRUGGLE_DECAY': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_STRUGGLE_DECAY')),
-    'AUTO_EFFORT_CONTROL_JUDGE_MODEL': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_JUDGE_MODEL')),
-    'AUTO_EFFORT_CONTROL_JUDGE_EFFORT': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_JUDGE_EFFORT')),
-    'AUTO_EFFORT_CONTROL_JUDGE_TIMEOUT_MS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_JUDGE_TIMEOUT_MS')),
-    'AUTO_EFFORT_CONTROL_BUTTONS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_BUTTONS')),
-    'AUTO_EFFORT_CONTROL_ANNOUNCE': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_ANNOUNCE')),
-    'AUTO_EFFORT_CONTROL_READ_ONLY_COMMANDS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_READ_ONLY_COMMANDS')),
-    'AUTO_EFFORT_CONTROL_RED_WORDS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_RED_WORDS')),
-    'AUTO_EFFORT_CONTROL_GREEN_WORDS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_GREEN_WORDS')),
-    'AUTO_EFFORT_CONTROL_AGENT_DIRS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_AGENT_DIRS')),
-    'AUTO_EFFORT_CONTROL_LOG_PACKETS': attemptEnv($.env.get('AUTO_EFFORT_CONTROL_LOG_PACKETS')),
-    'EFFORT_LIVE_CONTROL_FLOOR': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_FLOOR')),
-    'EFFORT_LIVE_CONTROL_CEILING': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_CEILING')),
-    'EFFORT_LIVE_CONTROL_PARENT_TAG': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_PARENT_TAG')),
-    'EFFORT_LIVE_CONTROL_MODELS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_MODELS')),
-    'EFFORT_LIVE_CONTROL_JUDGE': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_JUDGE')),
-    'EFFORT_LIVE_CONTROL_JUDGE_RAISE_AT': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_JUDGE_RAISE_AT')),
-    'EFFORT_LIVE_CONTROL_TRIPWIRES': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_TRIPWIRES')),
-    'EFFORT_LIVE_CONTROL_STRUGGLE_DECAY': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_STRUGGLE_DECAY')),
-    'EFFORT_LIVE_CONTROL_JUDGE_MODEL': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_JUDGE_MODEL')),
-    'EFFORT_LIVE_CONTROL_JUDGE_EFFORT': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_JUDGE_EFFORT')),
-    'EFFORT_LIVE_CONTROL_JUDGE_TIMEOUT_MS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_JUDGE_TIMEOUT_MS')),
-    'EFFORT_LIVE_CONTROL_BUTTONS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_BUTTONS')),
-    'EFFORT_LIVE_CONTROL_ANNOUNCE': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_ANNOUNCE')),
-    'EFFORT_LIVE_CONTROL_TEST_COMMAND_PATTERNS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_TEST_COMMAND_PATTERNS')),
-    'EFFORT_LIVE_CONTROL_READ_ONLY_COMMANDS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_READ_ONLY_COMMANDS')),
-    'EFFORT_LIVE_CONTROL_FAILURE_PATTERNS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_FAILURE_PATTERNS')),
-    'EFFORT_LIVE_CONTROL_RED_WORDS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_RED_WORDS')),
-    'EFFORT_LIVE_CONTROL_GREEN_WORDS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_GREEN_WORDS')),
-    'EFFORT_LIVE_CONTROL_AGENT_DIRS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_AGENT_DIRS')),
-    'EFFORT_LIVE_CONTROL_LOG_PACKETS': attemptEnv($.env.get('EFFORT_LIVE_CONTROL_LOG_PACKETS')),
   };
   const values = await Promise.all(Object.values(asked));
   const reads = Object.fromEntries(Object.keys(asked).map((name, i) => [name, values[i]!])) as Record<string, ReadValue>;
@@ -1394,7 +1377,7 @@ const st: State = {
     errors,
     env: {},
     mergedOptions: {},
-    migrationErrors: [],
+    optionErrors: [],
     errorKey: '',
     settingsFrom: 'plugin options',
     starting: undefined,
@@ -1410,6 +1393,7 @@ const st: State = {
     rt,
     shown: '',
     stateWritten: '',
+    stateWrittenAt: 0,
     statePath: '',
     stateLast: undefined,
     keeper: 0,
@@ -1425,7 +1409,9 @@ const st: State = {
   };
 on('session.start', async ($, e, next) => {
     installPingStart($, st);
-    await ensureStarted($, st);
+    const started = ensureStarted($, st);
+    retainSessionFiles($, st, started);
+    await started;
 
     const result = await next(e);
     await SubStart(rt, $);
@@ -1496,7 +1482,7 @@ on('turn.step', async function* ($, e, next) {if (e.agentId !== undefined) {
       record($, st, plan.rows);
       // Never on the request's path: the save is the host's, and the request goes now.
       void saveSession($, st);
-      if (plan.warning !== undefined) plog($, st, 'warning', plan.warning.event, plan.warning.msg, plan.warning.where);
+      if (plan.warning !== undefined) plog($, st, 'info', plan.warning.event, plan.warning.msg, plan.warning.where);
       publish($, st);
       if (plan.send !== undefined) {
         request = { ...e, effort: plan.send };

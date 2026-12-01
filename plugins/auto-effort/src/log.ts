@@ -50,3 +50,42 @@ export function fillSegments(existing: string, segment: number, rows: string[], 
   }
   return out;
 }
+
+/** Decision logs and per-session state files beside the session's own are deleted past this age, as forward-compaction keeps its own. */
+export const RETENTION_DAYS = 14;
+
+/**
+ * Deletes, in each folder `$2`, `$5`, …, the files matching the glob after it older than `$1` minutes, sparing the files
+ * matching the glob after that (the running session's); a folder that is not there is no failure. One `find` per folder,
+ * so no process runs per file; every folder is tried, and the exit code is the last failure's.
+ */
+export const RETENTION_SCRIPT = 'm=$1; shift; s=0; while [ $# -ge 3 ]; do if [ -d "$1" ]; then find "$1" -maxdepth 1 -type f -name "$2" ! -name "$3" -mmin +"$m" -exec rm -f {} + || s=$?; fi; shift 3; done; exit $s';
+
+/** `path`'s folder, and the glob of the per-session files `sessionLogPath` names after it. */
+function sessionFiles(path: string): { dir: string; all: string; dot: number } {
+  const slash = path.lastIndexOf('/');
+  const name = path.slice(slash + 1);
+  const dot = name.lastIndexOf('.');
+  return { dir: slash > 0 ? path.slice(0, slash) : slash === 0 ? '/' : '.', all: dot <= 0 ? `${name}.*` : `${name.slice(0, dot)}.*${name.slice(dot)}`, dot };
+}
+
+/**
+ * The one retention process for the decision logs named after `decisions` (every file of `sessionId` spared) and the
+ * per-session state files named after `state` (the session's own and the shared `state` itself spared); none when there
+ * is nothing to sweep. The process runs from `/`, so a relative path is not swept. shortcut: a relative state file or
+ * PLUGIN_LOG_DIR sits under each session's own directory; resolve it against the session's directory when someone runs one.
+ */
+export function retentionArgv(sessionId: string, files: { decisions?: string; state?: string }, days: number = RETENTION_DAYS): string[] | undefined {
+  const folders: string[] = [];
+  if (files.decisions !== undefined && files.decisions.startsWith('/')) {
+    const { dir, all, dot } = sessionFiles(files.decisions);
+    const own = sessionLogPath(files.decisions, sessionId);
+    const ownName = own.slice(own.lastIndexOf('/') + 1);
+    folders.push(dir, all, `${ownName.slice(0, dot <= 0 ? ownName.length : ownName.lastIndexOf('.'))}.*`);
+  }
+  if (files.state !== undefined && files.state.startsWith('/')) {
+    const own = sessionLogPath(files.state, sessionId);
+    folders.push(sessionFiles(files.state).dir, sessionFiles(files.state).all, own.slice(own.lastIndexOf('/') + 1));
+  }
+  return folders.length === 0 ? undefined : ['/bin/sh', '-c', RETENTION_SCRIPT, 'retention', String(days * 1440), ...folders];
+}
