@@ -2,6 +2,24 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [3.5.0] — 2026-12-01
+
+### Added
+
+- The plugin ships its own doctor, `libexec/doctor` in the installed plugin. It checks the plugin log directory, its lock, the log sizes, the state file's folder and the decision logs' age, one line per check (`ok`, `WARN` or `FAIL`), over the rows since `--since` (an RFC3339 UTC time; the last 24 hours by default). It never hangs on a FIFO lock, and says "could not look" instead of `ok` when the log folder or `HOME` cannot be read.
+- Old files are cleaned up at each session start: decision logs and per-session state files (`state.*.json` beside the configured state file) older than 14 days are deleted; the session's own files stay.
+
+### Changed
+
+- The plugin log writer appends a batch with one exec. A run killed after its append no longer writes its rows twice, even once another writer breaks its lock; a timeout never shows a screen line; a mid-batch lock re-claim that times out appends the rest of the batch unlocked. Every log fault is classed.
+- `debug.jsonl` is a bounded ring: its `log-capped` row stays at debug level in the new `debug.jsonl` instead of going to `warnings.jsonl`.
+- A failed cache check writes its mark to `info.jsonl`, no longer to `warnings.jsonl`: requests miss the cache at an unchanged effort too, more often than after a switch.
+
+### Removed
+
+- Settings under the plugin's former names are no longer read: `pluginConfigs["auto-effort-control@…"]` options, `AUTO_EFFORT_CONTROL_*` variables, `pluginConfigs["effort-live-control@…"]` options and `EFFORT_LIVE_CONTROL_*` variables. To migrate, move each to `pluginConfigs["auto-effort@…"]` or its `AUTO_EFFORT_*` variable; `/auto-effort status` shows the settings in effect.
+- The one-time move of `~/.local/state/auto-effort-control/` and `$PLUGIN_LOG_DIR/auto-effort-control/` to `auto-effort/` is gone: a directory not yet moved stays where it is, and can be moved by hand.
+
 ## [3.4.0] — 2026-12-01
 
 ### Added
