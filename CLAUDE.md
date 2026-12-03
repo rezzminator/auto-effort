@@ -1,6 +1,6 @@
 # auto-effort
 
-A Claude Code function-hooks plugin: automatic reasoning effort for the main chat and the sub-agents it launches. Each main-chat turn starts at a planned level, the model raises or lowers it with the `set_effort` tool, failing tests raise it, and a cache check switches a model off when changing effort breaks its prompt cache. A tag at the start of an Agent prompt sets that sub-agent's effort; an agent whose definition carries `effortControl` is raised at each tripwire, brought home once the trouble resolves, and moves its own effort with `effort_up`, `effort_down` and `effort_auto`. `README.md` is the behavioural spec.
+A Claude Code function-hooks plugin: automatic reasoning effort for the main chat and the sub-agents it launches. Each main-chat turn starts at a planned level, the model raises or lowers it with the `set_effort` tool, failing tests raise it, and a cache check switches a model off when changing effort breaks its prompt cache. A tag at the start of an Agent prompt sets that sub-agent's effort; an agent whose definition carries `effortControl` is raised at each tripwire, brought home once the trouble resolves, and moves its own effort with `effort_up`, `effort_down` and `effort_auto`, or asks the loop that spawned it with `effort_ask`, which sets it with `effort_grant`. `README.md` is the behavioural spec.
 
 ## Layout
 

@@ -2,6 +2,12 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `effort_ask` and `effort_grant`: a steered sub-agent asks the loop that spawned it for another reasoning effort with a level and a one-line reason, which produces one message naming the exact `effort_grant` call and changes nothing (the plugin sends it to a parent agent; for an agent the main chat spawned, the answer gives the agent the message to send with its own SendMessage tool, because a plugin cannot message the main conversation); the spawner, and only the spawner, sets the agent's level with `effort_grant` (a level within its range, held as after a button press, or `auto`). Both register with the buttons under `buttons`; the decision log gains `ask` and `grant` rows, never the reason.
+
 ## [3.5.3] — 2026-12-03
 
 ### Fixed

@@ -1672,7 +1672,7 @@ suite('composed scopes', () => {
       return out.value.sent;
     };
     await dispatch('session.start', { cwd: '/work', surface: null, isInteractive: true });
-    expect(e.registered.map((x) => x.name).sort()).toEqual(['effort_auto', 'effort_down', 'effort_up', 'set_effort']);
+    expect(e.registered.map((x) => x.name).sort()).toEqual(['effort_ask', 'effort_auto', 'effort_down', 'effort_grant', 'effort_up', 'set_effort']);
     await dispatch('prompt.submit', { text: 'fix bug', wait: false, origin: { kind: 'composer' } });
     const spawned = await dispatch('agent.spawn', { prompt: '[effort: medium]\nBuild.', subagentType: 'worker' }, async (x: any) => ({ agentId: 'a1', model: OPUS, prompt: x.prompt }));
     expect(spawned.prompt).toBe('Build.');
@@ -1751,6 +1751,6 @@ suite('registration refused by the host mode', () => {
     const e = engine({ buttons: true });
     e.$.tool.register = async () => { throw new Error('schema rejected'); };
     await e.start();
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'tool-register-failed').map((row) => row.level)).toEqual(['error', 'error', 'error', 'error']));
+    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'tool-register-failed').map((row) => row.level)).toEqual(['error', 'error', 'error', 'error', 'error', 'error']));
   });
 });

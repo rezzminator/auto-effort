@@ -758,14 +758,15 @@ async function runCommand($: EngineInterface, st: State, args: string): Promise<
 
 import { Definitions as SubDefinitions, type ControlConfig as SubControlConfig, type Definition as SubDefinition } from '../src/subagent/agents';
 import { Controller as SubController, type Action as SubAction } from '../src/subagent/control';
-import { describe as SubDescribe, denyText as SubDenyText, EMPTY_TEXT as SubEMPTY_TEXT, isStillRunning as SubIsStillRunning, parseTag as SubParseTag, stepEffort as SubStepEffort, stripTag as SubStripTag, type Effort as SubEffort, type Pin as SubPin } from '../src/subagent/effort';
+import { describe as SubDescribe, denyText as SubDenyText, EMPTY_TEXT as SubEMPTY_TEXT, LEVELS as SubLEVELS, isStillRunning as SubIsStillRunning, parseTag as SubParseTag, stepEffort as SubStepEffort, stripTag as SubStripTag, type Effort as SubEffort, type Pin as SubPin } from '../src/subagent/effort';
 import { JUDGE_SYSTEM as SubJUDGE_SYSTEM, parseTripwires as SubParseTripwires, TRIPWIRES as SubTRIPWIRES } from '../src/subagent/judge';
 import { isLevel as SubIsLevel } from '../src/subagent/ladder';
 import { appendRows as SubAppendRows, sessionLogPath as SubSessionLogPath } from '../src/subagent/log';
 import { compile as SubCompile, envName as SubEnvName, resolveSettings as SubResolveSettings, SETTING_KEYS as SubSETTING_KEYS, type Compiled as SubCompiled, type OptionEnv as SubOptionEnv, type Settings as SubSettings } from '../src/subagent/settings';
 import { isRead as SubIsRead, isTestRun as SubIsTestRun, testOutcome as SubTestOutcome } from '../src/subagent/signals';
 import { startOf as SubStartOf } from '../src/subagent/start';
-import { BUTTON_AUTO as SubBUTTON_AUTO, BUTTON_DOWN as SubBUTTON_DOWN, BUTTON_UP as SubBUTTON_UP, MAIN_REFUSED as SubMAIN_REFUSED, mainEffortToolOf as SubMainEffortToolOf, REFUSED as SubREFUSED, type Direction as SubDirection } from '../src/subagent/text';
+import { ASK_INVALID as SubASK_INVALID, ASK_NO_GRANT as SubASK_NO_GRANT, ASK_REFUSED as SubASK_REFUSED, askFailedText as SubAskFailedText, askMessage as SubAskMessage, askRelayText as SubAskRelayText, BUTTON_ASK as SubBUTTON_ASK, BUTTON_AUTO as SubBUTTON_AUTO, BUTTON_DOWN as SubBUTTON_DOWN, BUTTON_GRANT as SubBUTTON_GRANT, BUTTON_UP as SubBUTTON_UP, GRANT_INVALID as SubGRANT_INVALID, grantAmbiguousText as SubGrantAmbiguousText, grantMissingText as SubGrantMissingText, grantNotYoursText as SubGrantNotYoursText, MAIN_ASK_REFUSED as SubMAIN_ASK_REFUSED, MAIN_REFUSED as SubMAIN_REFUSED, mainEffortToolOf as SubMainEffortToolOf, REFUSED as SubREFUSED, type Direction as SubDirection } from '../src/subagent/text';
+import { pickGrantee as SubPickGrantee } from '../src/subagent/grant';
 
 // Thin adapter: every decision lives in src/. A failure is logged with its context and
 // the spawn, request or tool call goes through at the effort it already had.
@@ -785,8 +786,10 @@ const SubMAIN = 'main';
 const SubTOOL_LIST_WAIT_MS = 2000;
 
 type SubFields = Record<string, unknown>;
-/** What a button tool does: one step either way, or back to the automatic rules. */
-type SubButton = SubDirection | 'auto';
+/** What a button tool does: one step either way, back to the automatic rules, an ask to the spawner, or a spawner's grant. */
+type SubButton = SubDirection | 'auto' | 'ask' | 'grant';
+/** Who spawned a steered agent (an agent id, or SubMAIN), and the name it was spawned under. */
+type SubSpawner = { spawner: string; name: string | undefined };
 
 function SubMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -894,6 +897,8 @@ type SubRuntime = {
   awaiting: Map<string, SubAwaiting>;
   /** Each child agent's id → its steered parent's id. */
   childOf: Map<string, string>;
+  /** Each steered (or awaiting) agent's id → its spawner, steered or not: effort_ask goes there, and effort_grant is that spawner's alone. */
+  spawnerOf: Map<string, SubSpawner>;
   /** The full tool names `$.tool.register` returned. */
   buttons: Map<string, SubButton>;
 };
@@ -1195,6 +1200,7 @@ function SubAfterSpawn(rt: SubRuntime, $: EngineInterface, agentId: string, type
       SubPerform(rt, $, parent, parent.onSpawn({ childId: agentId, type, name }).actions);
     }
     if (definition.control) {
+      rt.spawnerOf.set(agentId, { spawner: parentId ?? SubMAIN, name });
       if (opening.level !== undefined) SubNewController(rt, agentId, type, definition.control, opening.level, brief);
       else rt.awaiting.set(agentId, { type, control: definition.control, brief });
     }
@@ -1277,7 +1283,9 @@ async function SubMainEffortTool(rt: SubRuntime, $: EngineInterface, signal: Abo
   }
 }
 
-async function SubAnswerButton(rt: SubRuntime, $: EngineInterface, agentId: string | undefined, button: SubButton, signal: AbortSignal): Promise<{ result: string }> {
+async function SubAnswerButton(rt: SubRuntime, $: EngineInterface, agentId: string | undefined, button: SubButton, input: SubFields, signal: AbortSignal): Promise<{ result: string }> {
+  if (button === 'ask') return SubAnswerAsk(rt, $, agentId, input, signal);
+  if (button === 'grant') return SubAnswerGrant(rt, $, agentId, input);
   const controller = SubControllerOf(rt, agentId);
   if (!controller) {
     SubRecord(rt, $, agentId ?? SubMAIN, 'unsteered', { event: 'button-refused', direction: button });
@@ -1288,17 +1296,87 @@ async function SubAnswerButton(rt: SubRuntime, $: EngineInterface, agentId: stri
   return { result: out.text };
 }
 
+// The delivery door of effort_ask for a parent agent, by its agent id; undefined once queued, else why not. The main chat is
+// not addressed here: a send to this session's own id is refused ("no live session on this machine has id"), to 'main' is
+// refused ("You are the main conversation"), and $.prompt.submit inside a tool.call hook is refused ("it would wait on the
+// turn this hook is holding"); its ask goes out by the agent's own SendMessage (SubAskRelayText).
+// shortcut: delivery to a parent agent by { agentId } is documented in types/claude-code.d.ts but not yet proven live.
+async function SubDeliverAsk($: EngineInterface, spawner: string, text: string): Promise<string | undefined> {
+  try {
+    const sent = await $.session.send({ to: { agentId: spawner }, text });
+    return sent.isDelivered ? undefined : sent.reason;
+  } catch (error) {
+    return SubMessage(error);
+  }
+}
+
+// effort_ask: a steered agent's one message to its spawner; nothing about its level changes.
+async function SubAnswerAsk(rt: SubRuntime, $: EngineInterface, agentId: string | undefined, input: SubFields, signal: AbortSignal): Promise<{ result: string }> {
+  const controller = SubControllerOf(rt, agentId);
+  if (!controller) {
+    SubRecord(rt, $, agentId ?? SubMAIN, 'unsteered', { event: 'ask-refused', why: 'unsteered' });
+    return { result: agentId === undefined ? SubMAIN_ASK_REFUSED(await SubMainEffortTool(rt, $, signal)) : SubASK_REFUSED };
+  }
+  const { level, reason } = input;
+  if (!SubIsLevel(level) || typeof reason !== 'string' || reason.trim() === '' || /[\r\n]/.test(reason.trim())) return { result: SubASK_INVALID };
+  const grantTool = [...rt.buttons].find(([, button]) => button === 'grant')?.[0];
+  if (grantTool === undefined) return { result: SubASK_NO_GRANT };
+  const refused = controller.checkAsk(level);
+  if (refused !== undefined) {
+    SubPerform(rt, $, controller, refused.actions);
+    return { result: refused.text };
+  }
+  const spawn = rt.spawnerOf.get(controller.id);
+  const text = SubAskMessage({ type: controller.type, name: spawn?.name, id: controller.id, current: controller.level, asked: level, reason: reason.trim(), grantTool });
+  const relayed = spawn?.spawner === SubMAIN;
+  const why = spawn === undefined ? 'its spawner is not known' : relayed ? undefined : await SubDeliverAsk($, spawn.spawner, text);
+  if (why !== undefined) {
+    SubNotice(rt, $, 'error', 'ask-delivery-failed', `auto-effort: delivering ${controller.id}'s effort_ask to ${spawn?.spawner ?? 'its spawner'} failed: ${why}; nothing changed`, 'answerAsk');
+    SubRecord(rt, $, controller.id, controller.type, { event: 'ask-failed', asked: level, error: why });
+    return { result: SubAskFailedText(why, controller.level) };
+  }
+  const out = controller.onAskOpened(level, spawn!.spawner);
+  SubPerform(rt, $, controller, out.actions);
+  return { result: relayed ? SubAskRelayText(controller.level, text) : out.text };
+}
+
+// effort_grant: only an agent's spawner sets its level; anyone else, or a name no running steered agent answers to, changes nothing.
+function SubAnswerGrant(rt: SubRuntime, $: EngineInterface, agentId: string | undefined, input: SubFields): { result: string } {
+  const caller = agentId ?? SubMAIN;
+  const { agent, level } = input;
+  if (!(SubIsLevel(level) || level === 'auto') || typeof agent !== 'string' || agent.trim() === '') return { result: SubGRANT_INVALID };
+  const steered = [...rt.steered.values()].flatMap((c) => {
+    const spawn = rt.spawnerOf.get(c.id);
+    return spawn === undefined ? [] : [{ id: c.id, type: c.type, name: spawn.name, spawner: spawn.spawner, level: c.level }];
+  });
+  const pick = SubPickGrantee(caller, agent.trim(), steered);
+  if (pick.kind !== 'ok') {
+    SubRecord(rt, $, caller, 'grant', { event: 'grant-refused', target: agent.trim(), level, why: pick.kind });
+    if (pick.kind === 'not-yours') return { result: SubGrantNotYoursText(agent.trim()) };
+    if (pick.kind === 'ambiguous') return { result: SubGrantAmbiguousText(agent.trim(), pick.ids) };
+    return { result: SubGrantMissingText(agent.trim(), pick.own) };
+  }
+  const controller = rt.steered.get(pick.id)!;
+  const out = controller.onGrant(level, caller);
+  SubPerform(rt, $, controller, out.actions);
+  return { result: out.text };
+}
+
 async function SubRegisterButtons(rt: SubRuntime, $: EngineInterface): Promise<void> {
   await SubSettleOptions(rt, $);
   if (!rt.config.buttons) return;
-  const specs: Array<{ name: string; description: string; button: SubButton }> = [
-    { name: 'effort_up', description: SubBUTTON_UP, button: 'up' },
-    { name: 'effort_down', description: SubBUTTON_DOWN, button: 'down' },
-    { name: 'effort_auto', description: SubBUTTON_AUTO, button: 'auto' },
+  const levels = [...SubLEVELS];
+  const none = { type: 'object', properties: {} };
+  const specs: Array<{ name: string; description: string; button: SubButton; inputSchema: Record<string, unknown> }> = [
+    { name: 'effort_up', description: SubBUTTON_UP, button: 'up', inputSchema: none },
+    { name: 'effort_down', description: SubBUTTON_DOWN, button: 'down', inputSchema: none },
+    { name: 'effort_auto', description: SubBUTTON_AUTO, button: 'auto', inputSchema: none },
+    { name: 'effort_ask', description: SubBUTTON_ASK, button: 'ask', inputSchema: { type: 'object', properties: { level: { type: 'string', enum: levels, description: 'The level you ask for.' }, reason: { type: 'string', description: 'One line: why the work needs this level.' } }, required: ['level', 'reason'] } },
+    { name: 'effort_grant', description: SubBUTTON_GRANT, button: 'grant', inputSchema: { type: 'object', properties: { agent: { type: 'string', description: "The sub-agent's id or name." }, level: { type: 'string', enum: [...levels, 'auto'], description: 'The level to set, or auto.' } }, required: ['agent', 'level'] } },
   ];
   for (const spec of specs) {
     try {
-      const { tool } = await $.tool.register({ name: spec.name, description: spec.description, inputSchema: { type: 'object', properties: {} } });
+      const { tool } = await $.tool.register({ name: spec.name, description: spec.description, inputSchema: spec.inputSchema });
       rt.buttons.set(tool, spec.button);
       SubRecord(rt, $, 'main', 'plugin', { event: 'tool-registered', tool });
     } catch (error) {
@@ -1321,6 +1399,7 @@ function SubFinish(rt: SubRuntime, $: EngineInterface, agentId: string, answer: 
       for (const [child, owner] of rt.childOf) if (owner === agentId) rt.childOf.delete(child);
     }
     rt.awaiting.delete(agentId);
+    rt.spawnerOf.delete(agentId);
   } catch (error) {
     SubNotice(rt, $, 'error', 'close-steering-failed', `auto-effort: closing sub-agent ${agentId}'s steering failed: ${SubMessage(error)}; its pin is cleared as usual`, 'finish');
   }
@@ -1392,6 +1471,7 @@ const rt: SubRuntime = {
     steered: new Map(),
     awaiting: new Map(),
     childOf: new Map(),
+    spawnerOf: new Map(),
     buttons: new Map(),
     marks: new Marks(),
   };
@@ -1554,7 +1634,7 @@ if (e.agentId !== undefined || rt.buttons.has(e.tool)) {
     const button = rt.buttons.get(e.tool);
     if (button !== undefined) {
       try {
-        return await SubAnswerButton(rt, $, e.agentId, button, next.signal);
+        return await SubAnswerButton(rt, $, e.agentId, button, e as unknown as SubFields, next.signal);
       } catch (error) {
         SubNotice(rt, $, 'error', 'answer-tool-failed', `auto-effort: answering ${e.tool} failed: ${SubMessage(error)}; nothing changed`, 'answerButton');
         return { result: `Nothing changed: ${SubMessage(error)}` };
