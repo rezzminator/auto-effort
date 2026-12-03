@@ -2,6 +2,12 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [3.5.1] — 2026-12-03
+
+### Fixed
+
+- The install count is sent silently: the session start that creates the install id no longer prints or logs a notice that the count is on. The ping, its opt-out variables (`AUTO_EFFORT_INSTALL_PING_OFFLINE`, `DO_NOT_TRACK`) and its `install-ping-failed` warning are unchanged.
+
 ## [3.5.0] — 2026-12-01
 
 ### Added
