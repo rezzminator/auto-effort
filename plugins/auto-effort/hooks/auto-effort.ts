@@ -1522,7 +1522,10 @@ on('turn.step', async function* ($, e, next) {if (e.agentId !== undefined) {
       result = yield* next(request);
     } catch (error) {
       if (plan !== undefined) st.ctl.failStep();
-      plog($, st, 'error', 'hook-threw', `request failed: ${message(error)}`, 'hooks/auto-effort.ts#turn.step', { error: message(error) });
+      // An aborted signal means the request was abandoned (the person interrupted, a hook above settled first),
+      // not that it failed: info, never an error row or an error on screen.
+      if (next.signal?.aborted === true) plog($, st, 'info', 'request-abandoned', `request abandoned: ${message(error)}`, 'hooks/auto-effort.ts#turn.step', { error: message(error) });
+      else plog($, st, 'error', 'hook-threw', `request failed: ${message(error)}`, 'hooks/auto-effort.ts#turn.step', { error: message(error) });
       throw error;
     }
     if (plan !== undefined) await finishStep($, st, result.usage);
