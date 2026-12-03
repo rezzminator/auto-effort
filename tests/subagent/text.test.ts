@@ -58,17 +58,19 @@ describe('announcements', () => {
 
 describe('effort_ask and effort_grant texts', () => {
   it('the ask message names the agent, its level, the level asked, the reason and the exact grant call', () => {
-    expect(askMessage({ type: 'lead', name: 'build-x', id: 'a7', current: 'medium', asked: 'high', reason: 'the schema change touches three services', grantTool: 'mcp__auto-effort__effort_grant' })).toBe(
-      'auto-effort: your sub-agent lead "build-x" (agent id a7) runs at medium reasoning effort and asks for high. Its reason: the schema change touches three services\nTo grant it, call mcp__auto-effort__effort_grant({"agent":"a7","level":"high"}). Not answering leaves it at medium.',
+    const message = askMessage({ type: 'lead', name: 'build-x', id: 'a7', current: 'medium', asked: 'high', reason: 'the schema change touches three services', grantTool: 'mcp__auto-effort__effort_grant' });
+    expect(message.includes('\n')).toBe(false);
+    expect(message).toBe(
+      'auto-effort: your sub-agent lead "build-x" (agent id a7) runs at medium reasoning effort and asks for high. To grant it, call mcp__auto-effort__effort_grant({"agent":"a7","level":"high"}); not answering leaves it at medium. Its reason: the schema change touches three services',
     );
     expect(askMessage({ type: 'lead', name: undefined, id: 'a7', current: 'high', asked: 'medium', reason: 'routine now', grantTool: 'effort_grant' })).toBe(
-      'auto-effort: your sub-agent lead (agent id a7) runs at high reasoning effort and asks for medium. Its reason: routine now\nTo grant it, call effort_grant({"agent":"a7","level":"medium"}). Not answering leaves it at high.',
+      'auto-effort: your sub-agent lead (agent id a7) runs at high reasoning effort and asks for medium. To grant it, call effort_grant({"agent":"a7","level":"medium"}); not answering leaves it at high. Its reason: routine now',
     );
   });
 
   it('the relay answer hands the main-chat spawner message to the agent to send with SendMessage', () => {
     expect(askRelayText('medium', 'MSG line 1\nline 2')).toBe(
-      'Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and this message, word for word:\nMSG line 1\nline 2\nYour effort stays at medium until your parent answers; keep working. Without a SendMessage tool, carry on at medium.',
+      'Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and, as the whole message, the one line below, word for word from "auto-effort:" to its end:\nMSG line 1\nline 2\nThat line is all you send. Your effort stays at medium until your parent answers; keep working. Without a SendMessage tool, carry on at medium.',
     );
   });
 

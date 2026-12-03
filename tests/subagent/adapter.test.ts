@@ -1207,7 +1207,7 @@ suite('buttons', () => {
     await x.sessionStart();
     const ask = await x.tool('L1', ASK, { level: 'high', reason: 'the schema change is risky' });
     expect(ask.called).toBe(false);
-    expect(ask.out.result).toBe('Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and this message, word for word:\nauto-effort: your sub-agent lead (agent id L1) runs at medium reasoning effort and asks for high. Its reason: the schema change is risky\nTo grant it, call mcp__auto-effort__effort_grant({"agent":"L1","level":"high"}). Not answering leaves it at medium.\nYour effort stays at medium until your parent answers; keep working. Without a SendMessage tool, carry on at medium.');
+    expect(ask.out.result).toBe('Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and, as the whole message, the one line below, word for word from "auto-effort:" to its end:\nauto-effort: your sub-agent lead (agent id L1) runs at medium reasoning effort and asks for high. To grant it, call mcp__auto-effort__effort_grant({"agent":"L1","level":"high"}); not answering leaves it at medium. Its reason: the schema change is risky\nThat line is all you send. Your effort stays at medium until your parent answers; keep working. Without a SendMessage tool, carry on at medium.');
     expect(x.sends).toEqual([]);
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('medium');
     expect((await x.tool('L1', ASK, { level: 'high', reason: 'again' })).out.result).toContain('You already asked for high');
@@ -1222,7 +1222,7 @@ suite('buttons', () => {
     await x.spawned('Build X.', 'L2', { subagentType: 'lead', parentAgentId: 'P7', name: 'builder-2' });
     await x.sessionStart();
     await x.tool('L2', ASK, { level: 'xhigh', reason: 'stuck' });
-    expect(x.sends).toEqual([{ to: { agentId: 'P7' }, text: 'auto-effort: your sub-agent lead "builder-2" (agent id L2) runs at medium reasoning effort and asks for xhigh. Its reason: stuck\nTo grant it, call mcp__auto-effort__effort_grant({"agent":"L2","level":"xhigh"}). Not answering leaves it at medium.' }]);
+    expect(x.sends).toEqual([{ to: { agentId: 'P7' }, text: 'auto-effort: your sub-agent lead "builder-2" (agent id L2) runs at medium reasoning effort and asks for xhigh. To grant it, call mcp__auto-effort__effort_grant({"agent":"L2","level":"xhigh"}); not answering leaves it at medium. Its reason: stuck' }]);
   });
 
   it('effort_ask: refused, sent nothing: the main chat, an unsteered agent, a bad input; delivery failing is an error row', async () => {

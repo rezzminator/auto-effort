@@ -106,14 +106,14 @@ export const askOpenText = (level: string, current: string): string => `You alre
 export const askSentText = (current: string): string => `Asked: your request went to the loop that spawned you. Your effort stays at ${current} until it answers; keep working.`;
 /** The answer when the spawner is the main chat, which a plugin cannot message: the agent sends `message` itself. */
 export const askRelayText = (current: string, message: string): string =>
-  `Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and this message, word for word:\n${message}\nYour effort stays at ${current} until your parent answers; keep working. Without a SendMessage tool, carry on at ${current}.`;
+  `Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and, as the whole message, the one line below, word for word from "auto-effort:" to its end:\n${message}\nThat line is all you send. Your effort stays at ${current} until your parent answers; keep working. Without a SendMessage tool, carry on at ${current}.`;
 export const askFailedText = (why: string, current: string): string => `The ask could not be delivered (${why}); nothing changed, and your effort stays at ${current}.`;
 
 /** The message the spawner reads: who asks, from what, for what and why, and the exact call that grants it. */
 export function askMessage(ask: { type: string; name: string | undefined; id: string; current: string; asked: string; reason: string; grantTool: string }): string {
   const who = ask.name === undefined ? `${ask.type} (agent id ${ask.id})` : `${ask.type} "${ask.name}" (agent id ${ask.id})`;
   const call = `${ask.grantTool}(${JSON.stringify({ agent: ask.id, level: ask.asked })})`;
-  return `auto-effort: your sub-agent ${who} runs at ${ask.current} reasoning effort and asks for ${ask.asked}. Its reason: ${ask.reason}\nTo grant it, call ${call}. Not answering leaves it at ${ask.current}.`;
+  return `auto-effort: your sub-agent ${who} runs at ${ask.current} reasoning effort and asks for ${ask.asked}. To grant it, call ${call}; not answering leaves it at ${ask.current}. Its reason: ${ask.reason}`;
 }
 
 export const GRANT_INVALID = "Nothing changed: agent must be a sub-agent's id or name, and level one of low, medium, high, xhigh, max or auto.";
