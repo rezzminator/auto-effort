@@ -1579,22 +1579,32 @@ suite('plugin log adapter', () => {
     expect(e.logs.filter((s) => s.includes('plugin log off:'))).toEqual(['auto-effort: plugin log off: no PLUGIN_LOG_DIR and no HOME']);
   });
 
-  it('logs applied rewrites only, and preserves a next-hook rethrow', async () => {
+  it.each([
+    { abandoned: false, text: 'upstream failed' },
+    { abandoned: true, text: 'user-cancel' },
+  ])('logs applied rewrites only, and preserves a next-hook rethrow, abandoned=$abandoned', async ({ abandoned, text }) => {
     const home = await mkdtemp(join(tmpdir(), 'auto-effort-changes-'));
     const e = engine({}, { env: { HOME: home, PLUGIN_LOG_DIR: home } });
     e.$.process.run = async (argv) => { const r = await promisify(execFile)('/bin/sh', argv.slice(1)); return { exitCode: 0, ...r }; };
     try {
       await e.start(); await e.prompt(); await e.step({});
       await e.step({ index: 1, effort: 'high' });
-      const error = new Error('upstream failed');
+      const error = new Error(text);
+      const call = new AbortController();
+      if (abandoned) call.abort();
       const hook = e.hooks.find((h) => h.name === 'turn.step')!.fn;
-      const gen = hook(e.$, { turnId: 't1', index: 2, model: OPUS, effort: 'high', messageCount: 3 }, () => (async function* () { throw error; })());
+      const next = Object.assign(() => (async function* () { throw error; })(), { signal: call.signal });
+      const gen = hook(e.$, { turnId: 't1', index: 2, model: OPUS, effort: 'high', messageCount: 3 }, next);
       await expect(gen.next()).rejects.toBe(error);
       const end = e.hooks.find((h) => h.name === 'session.end');
       if (end) await e.end();
       const read = async (level: string) => { try { return (await readFile(join(home, 'auto-effort', level + '.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l)); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; throw err; } };
       expect((await read('info')).filter((r) => r.event === 'effort-applied')).toEqual([expect.objectContaining({ detail: { level: 'high', source: 'plan' } })]);
-      expect(await read('errors')).toEqual([expect.objectContaining({ event: 'hook-threw', where: 'hooks/auto-effort.ts#turn.step', detail: { error: 'upstream failed' } })]);
+      const failed = [expect.objectContaining({ event: 'hook-threw', where: 'hooks/auto-effort.ts#turn.step', detail: { error: 'upstream failed' } })];
+      const dropped = [expect.objectContaining({ event: 'request-abandoned', msg: 'request abandoned: user-cancel', where: 'hooks/auto-effort.ts#turn.step', detail: { error: 'user-cancel' } })];
+      expect(await read('errors')).toEqual(abandoned ? [] : failed);
+      expect((await read('info')).filter((r) => r.event === 'request-abandoned')).toEqual(abandoned ? dropped : []);
+      expect(e.logs.filter((line) => line.startsWith('request '))).toEqual(abandoned ? [] : ['request failed: upstream failed']);
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 });

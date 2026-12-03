@@ -2,6 +2,12 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [3.5.3] — 2026-12-03
+
+### Fixed
+
+- An interrupted request logs at info as `request-abandoned`, never as an error row: when the request's signal is aborted (the person interrupted, or a hook above settled first), the failure is no longer logged as `hook-threw` or shown as an error on screen.
+
 ## [3.5.2] — 2026-12-03
 
 ### Added
