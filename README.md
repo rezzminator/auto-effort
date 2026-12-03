@@ -5,7 +5,7 @@
 **Claude sets its own reasoning effort. The Claude Code main chat gets a `set_effort` tool: the model raises its effort when the work turns hard and lowers it when only mechanical steps remain. A sub-agent's effort is set per spawn, and an agent that opts in steps its own effort with its trouble.**
 
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)](https://docs.claude.com/en/docs/claude-code/plugins)
-[![Version](https://img.shields.io/badge/version-3.5.0-blue)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.5.1-blue)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
 </div>
@@ -345,7 +345,7 @@ session start never waits for it. The ping carries exactly: a random id (a UUIDv
 empty plugin list, and the event: `install` until a ping is stored, `daily` after that. The day of the last stored
 ping is kept beside the id in `install-ping-day`; both files are private (0600, in a 0700 directory). The counter
 stores one row per day and id, with the country Cloudflare places the request in (a two-letter code); it never stores your IP address, user name or request headers, and the ping carries
-no prompt, path, setting or session data. The start that creates the id says once on screen that the count is on.
+no prompt, path, setting or session data. The count is sent silently: nothing shows on screen.
 
 Set `AUTO_EFFORT_INSTALL_PING_OFFLINE=1` or `DO_NOT_TRACK=1` (any value but `0` or `false`) to turn it off: nothing
 is sent and no file is created. Nothing is sent under CI (`CI` set to anything but `0` or `false`, or
