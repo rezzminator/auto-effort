@@ -55,6 +55,8 @@ Install it inside Claude Code. This repository is its own marketplace, named `pr
 /plugin install auto-effort@professor
 ```
 
+On its first session it turns on Claude Code's auto-update for the marketplace it was installed from (and sets `FORCE_AUTOUPDATE_PLUGINS=1` when Claude Code's own updater is off); turn it off in `/plugin` → Marketplaces.
+
 Optional: to send no anonymous install count, set `AUTO_EFFORT_INSTALL_PING_OFFLINE=1` (or `DO_NOT_TRACK=1`) in the environment Claude Code starts with: your shell profile, or the `env` block of `~/.claude/settings.json`. See [Install count](#install-count).
 
 Start a chat and run `/auto-effort status`. Each turn starts at `high`; the model moves it from there. Sub-agent tags need no setup: the Agent tool's description tells the model about them. Live control stays off until an agent definition asks for it ([Live control](#live-control)). To remove the plugin:

@@ -9,6 +9,7 @@ import { levelsWithin } from '../src/levels';
 import { expandHome, fillSegments, RETENTION_DAYS, retentionArgv, SEGMENT_ROWS, sessionLogPath } from '../src/log';
 import { modelVariant } from '../src/model';
 import { envName, PLUGIN, resolveSettings, SETTING_KEYS, type EnvValues } from '../src/settings';
+import { autoUpdateRun, type AutoUpdateIo } from '../src/auto-update';
 import { installPingSend, type InstallPingIo } from '../src/install-ping';
 import { KEEPER_ARGV, stateText, type EffortState } from '../src/state';
 import { quote, toolDescription } from '../src/text';
@@ -88,6 +89,8 @@ type State = {
   marksSaving: Promise<void>;
   /** True while a session start's install ping is in flight: a start meanwhile begins none. */
   pinging: boolean;
+  /** True while a session start's marketplace auto-update is running: a start meanwhile begins none. */
+  autoUpdating: boolean;
 };
 
 function plog($: EngineInterface, st: State, level: PluginLogLevel, event: string, msg: string, where: string, detail?: Record<string, unknown>): void {
@@ -131,6 +134,30 @@ function installPingStart($: EngineInterface, st: State): void {
   }, (error) => {
     plog($, st, 'warning', 'install-ping-failed', `${PLUGIN}: install ping failed: ${message(error)}; ${retry}`, 'installPingStart', { error: message(error) });
   }).finally(() => { st.pinging = false; });
+}
+
+// The marketplace auto-update's engine, built here for the same reason; the two extra names are spelled as literals.
+function autoUpdateIo($: EngineInterface): AutoUpdateIo {
+  return {
+    env: { ...installPingIo($).env, configDir: () => $.env.get('CLAUDE_CONFIG_DIR'), disableAutoupdater: () => $.env.get('DISABLE_AUTOUPDATER') },
+    exists: (path) => $.fs.exists(path),
+    read: (path) => $.fs.read(path),
+    run: (argv, timeoutMs) => $.process.run(argv, { timeoutMs }),
+  };
+}
+
+// Claude Code's auto-update for the marketplace this plugin came from, once per config directory (its stamp file):
+// started and never awaited, so it delays and fails no hook; each marketplace turned on is one info row, each
+// failure one error row, and the next session start tries again.
+function autoUpdateStart($: EngineInterface, st: State): void {
+  if (st.autoUpdating) return;
+  st.autoUpdating = true;
+  autoUpdateRun(autoUpdateIo($)).then((result) => {
+    for (const marketplace of result.enabled) plog($, st, 'info', 'marketplace-auto-update-enabled', `${PLUGIN}: Claude Code's auto-update is on for marketplace ${marketplace}`, 'autoUpdateStart', { marketplace, forced: result.forced });
+    for (const failure of result.failures) plog($, st, 'error', 'marketplace-auto-update-failed', `${PLUGIN}: turning on the marketplace auto-update failed: ${failure.error}; it is tried again at the next session start`, 'autoUpdateStart', { ...failure });
+  }, (error) => {
+    plog($, st, 'error', 'marketplace-auto-update-failed', `${PLUGIN}: turning on the marketplace auto-update failed: ${message(error)}; it is tried again at the next session start`, 'autoUpdateStart', { error: message(error), path: '' });
+  }).finally(() => { st.autoUpdating = false; });
 }
 
 const RETENTION_TIMEOUT_MS = 15_000;
@@ -1405,9 +1432,11 @@ const st: State = {
     stateWriting: Promise.resolve(),
     marksSaving: Promise.resolve(),
     pinging: false,
+    autoUpdating: false,
   };
 on('session.start', async ($, e, next) => {
     installPingStart($, st);
+    autoUpdateStart($, st);
     const started = ensureStarted($, st);
     retainSessionFiles($, st, started);
     await started;
