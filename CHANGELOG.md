@@ -8,6 +8,10 @@ All notable changes to this plugin are recorded here. The format follows [Keep a
 
 - `effort_ask` and `effort_grant`: a steered sub-agent asks the loop that spawned it for another reasoning effort with a level and a one-line reason, which produces one message naming the exact `effort_grant` call and changes nothing (the plugin sends it to a parent agent; for an agent the main chat spawned, the answer gives the agent the message to send with its own SendMessage tool, because a plugin cannot message the main conversation); the spawner, and only the spawner, sets the agent's level with `effort_grant` (a level within its range, held as after a button press, or `auto`). Both register with the buttons under `buttons`; the decision log gains `ask` and `grant` rows, never the reason.
 
+### Fixed
+
+- A decision log that cannot be written (a full disk) shows its failure on screen once until a write succeeds again, not at every tool call; each failure is still an `errors.jsonl` row. Screen lines no longer repeat the plugin's name after Claude Code's own `auto-effort:` prefix.
+
 ## [3.5.3] — 2026-12-03
 
 ### Fixed

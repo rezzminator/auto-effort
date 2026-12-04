@@ -93,8 +93,8 @@ type State = {
   autoUpdating: boolean;
 };
 
-function plog($: EngineInterface, st: State, level: PluginLogLevel, event: string, msg: string, where: string, detail?: Record<string, unknown>): void {
-  try { levelLog(st.rt, $, level, event, msg, where, detail, st.sessionId); }
+function plog($: EngineInterface, st: State, level: PluginLogLevel, event: string, msg: string, where: string, detail?: Record<string, unknown>, shown?: boolean): void {
+  try { levelLog(st.rt, $, level, event, msg, where, detail, st.sessionId, shown); }
   catch (screenError) { // The row is queued before the screen call; a broken screen must not fail the request.
     void screenError;
   }
@@ -198,9 +198,9 @@ function registerRefused(rt: SubRuntime, $: EngineInterface, event: string, what
   return true;
 }
 
-function note($: EngineInterface, st: State, level: PluginLogLevel, event: string, where: string, what: string, error: unknown, then: string): void {
+function note($: EngineInterface, st: State, level: PluginLogLevel, event: string, where: string, what: string, error: unknown, then: string, shown?: boolean): void {
   const text = `auto-effort: ${what} failed: ${message(error)}; ${then}`;
-  plog($, st, level, event, text, where, { error: message(error) });
+  plog($, st, level, event, text, where, { error: message(error) }, shown);
 }
 
 function toUsage(raw: unknown): Usage | null {
@@ -259,8 +259,12 @@ async function flush($: EngineInterface, st: State): Promise<void> {
         newest.text = part.text;
       }
     } catch (error) {
-      note($, st, 'error', 'decision-log-write-failed', 'hooks/auto-effort.ts#flush', 'writing the decision log', error, `${left} rows were not kept`);
+      // Every failure is a level-log row; only the streak's first reaches the screen.
+      note($, st, 'error', 'decision-log-write-failed', 'hooks/auto-effort.ts#flush', 'writing the decision log', error, `${left} rows were not kept`, !st.rt.decisionLogFailed);
+      st.rt.decisionLogFailed = true;
+      continue;
     }
+    st.rt.decisionLogFailed = false;
   }
 }
 
@@ -889,6 +893,10 @@ type SubRuntime = {
   started?: Promise<void>;
   defs?: SubDefinitions;
   logPathFailed?: boolean;
+  /** The decision log's write failed and the screen said so: the next failure shows nothing until a write succeeds. */
+  decisionLogFailed?: boolean;
+  /** The same for the sub-agents' decision log. */
+  subLogFailed?: boolean;
   pending: string[];
   writing: Promise<void>;
   steered: Map<string, SubController>;
@@ -903,9 +911,14 @@ type SubRuntime = {
   buttons: Map<string, SubButton>;
 };
 
+/** A line on the user's screen: Claude Code already names the plugin in front of it, so the line never names it again. */
+function showLine($: EngineInterface, line: string): void { $.ui.log(screenLine(line)); }
+
+const screenLine = (line: string): string => line.replace(/^auto-effort: /, '');
+
 // The fallback must not log itself or turn a failed log write into failed work.
 function SubLogFallback($: EngineInterface, line: string): void {
-  try { $.ui.log(line); } catch { /* The screen door itself is unavailable; no other sink exists. */ }
+  try { showLine($, line); } catch { /* The screen door itself is unavailable; no other sink exists. */ }
 }
 
 // The plugin log of both scopes: one queue, so one failing streak shows one line. Its directory holds the decision logs too.
@@ -964,7 +977,7 @@ async function SubFlushPlugin(rt: SubRuntime, $: EngineInterface): Promise<void>
 
 // Only the row preparation is queued here; the appends have their own serial chain, so ordinary hooks never wait for
 // the write. The screen shows an error row's own line and nothing else.
-function levelLog(rt: SubRuntime, $: EngineInterface, level: PluginLogLevel, event: string, msg: string, where: string, detail?: SubFields, known?: string): void {
+function levelLog(rt: SubRuntime, $: EngineInterface, level: PluginLogLevel, event: string, msg: string, where: string, detail?: SubFields, known?: string, shown = onScreen(level)): void {
   rt.pluginWriting = rt.pluginWriting.then(async () => {
     await SubSetupPlugin(rt, $);
     // Read at each row, never cached: after /clear the process goes on under a new session id.
@@ -984,11 +997,11 @@ function levelLog(rt: SubRuntime, $: EngineInterface, level: PluginLogLevel, eve
     SubLogFallback($, `auto-effort: plugin log ${rt.pluginDir ?? 'off'}: preparing ${event} failed: ${SubMessage(error)}`);
   });
   rt.pluginFlushing = rt.pluginWriting.then(() => SubFlushPlugin(rt, $)).catch((error) => SubLogFallback($, `auto-effort: plugin log ${rt.pluginDir ?? 'off'}: flushing failed: ${SubMessage(error)}`));
-  if (onScreen(level)) $.ui.log(msg);
+  if (shown) showLine($, msg);
 }
 
-function SubNotice(rt: SubRuntime, $: EngineInterface, level: PluginLogLevel, event: string, text: string, component: string): void {
-  levelLog(rt, $, level, event, text, `hooks/auto-effort.ts#${component}`);
+function SubNotice(rt: SubRuntime, $: EngineInterface, level: PluginLogLevel, event: string, text: string, component: string, shown?: boolean): void {
+  levelLog(rt, $, level, event, text, `hooks/auto-effort.ts#${component}`, undefined, undefined, shown);
 }
 
 // Rows queue in memory; each flush reads the session's file and appends them,
@@ -1018,8 +1031,13 @@ function SubRecord(rt: SubRuntime, $: EngineInterface, agent: string, type: stri
       if (!path || rows.length === 0) return;
       const existing = (await $.fs.exists(path)) ? await $.fs.read(path) : '';
       await $.fs.write(path, SubAppendRows(existing, rows, SubLOG_CAP));
+      rt.subLogFailed = false;
     })
-    .catch((error) => SubNotice(rt, $, 'error', 'decision-log-write-failed', `auto-effort: writing the sub-agents' decision log failed: ${SubMessage(error)}`, 'record'));
+    .catch((error) => {
+      // Every failure is a level-log row; only the streak's first reaches the screen.
+      SubNotice(rt, $, 'error', 'decision-log-write-failed', `auto-effort: writing the sub-agents' decision log failed: ${SubMessage(error)}`, 'record', !rt.subLogFailed);
+      rt.subLogFailed = true;
+    });
 }
 
 // The option was validated when the settings resolved, so a list that fails here is a bug: arm all four rather than none.

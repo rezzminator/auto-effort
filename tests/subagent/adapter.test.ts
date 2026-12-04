@@ -397,7 +397,7 @@ suite('definition effort over the tag', () => {
     const x = engine(new Map(), { files, broken: ['/proj/.claude/agents/builder.md'] });
     await x.spawned('[effort: low]\nMap X.', 'a1', { subagentType: 'builder' });
     expect(await x.step('a1', 'high')).toBe('low');
-    expect(x.logs.join('\n')).toContain('auto-effort: reading /proj/.claude/agents/builder.md failed: EACCES; treating builder as having no definition');
+    expect(x.logs).toContain('reading /proj/.claude/agents/builder.md failed: EACCES; treating builder as having no definition');
   });
 
   it('finds a definition in the home directory and in CLAUDE_CONFIG_DIR', async () => {
@@ -545,8 +545,8 @@ suite('parentTag', () => {
     await x.sessionStart();
     await x.spawned('[effort: low]\nGo.', 'a1', { subagentType: 'builder' });
     await x.spawned('[effort: low]\nGo.', 'a2', { subagentType: 'odd' });
-    expect(x.logs).toContain('auto-effort: option "parentTag" is "maybe", not honor or ignore; using the default "honor"');
-    expect(x.logs).toContain('auto-effort: /proj/.claude/agents/odd.md effortControl.parentTag for odd is invalid (not honor or ignore); using honor');
+    expect(x.logs).toContain('option "parentTag" is "maybe", not honor or ignore; using the default "honor"');
+    expect(x.logs).toContain('/proj/.claude/agents/odd.md effortControl.parentTag for odd is invalid (not honor or ignore); using honor');
     expect(await x.step('a1', 'high')).toBe('low');
     expect(await x.step('a2', 'high')).toBe('low');
   });
@@ -601,7 +601,7 @@ suite('steering', () => {
   it('R-3: an invalid effortControl value is logged with its key and the default used', async () => {
     const x = engine(new Map(), { files: agentFile('lead', 'effort: medium\neffortControl:\n  floor: sideways') });
     await x.spawned('Go.', 'L1', { subagentType: 'lead' });
-    expect(x.logs).toContain('auto-effort: /proj/.claude/agents/lead.md effortControl.floor for lead is invalid (not a level: low, medium, high, xhigh, max); using medium');
+    expect(x.logs).toContain('/proj/.claude/agents/lead.md effortControl.floor for lead is invalid (not a level: low, medium, high, xhigh, max); using medium');
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('medium');
   });
 
@@ -916,7 +916,7 @@ suite('tripwires', () => {
     const files = agentFile('lead', 'effort: medium\neffortControl:\n  tripwires: fail1, boom');
     const { x, run } = await withLead(files, { judge: false });
     await run('npm test', 'FAIL a');
-    expect(x.logs).toContain('auto-effort: /proj/.claude/agents/lead.md effortControl.tripwires for lead is invalid ("boom" is not a tripwire (fail1, fail2, red, redispatch)); using fail1,fail2,red,redispatch');
+    expect(x.logs).toContain('/proj/.claude/agents/lead.md effortControl.tripwires for lead is invalid ("boom" is not a tripwire (fail1, fail2, red, redispatch)); using fail1,fail2,red,redispatch');
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('high');
   });
 
@@ -1112,7 +1112,7 @@ suite('struggle decay', () => {
   it('decay: a bad value is reported and the default applies', async () => {
     const option = await withLead(LEAD, { judge: false, struggleDecay: -4 });
     await option.x.step('L1', 'low', undefined, OPUS);
-    expect(option.x.logs).toContain('auto-effort: option "struggleDecay" is -4, not a whole number of at least 0; using the default 20');
+    expect(option.x.logs).toContain('option "struggleDecay" is -4, not a whole number of at least 0; using the default 20');
     await option.run('npm test', 'FAIL a');
     for (let i = 0; i < 20; i++) await option.x.step('L1', 'low', undefined, OPUS);
     expect(await option.x.step('L1', 'low', undefined, OPUS)).toBe('medium');
@@ -1236,7 +1236,7 @@ suite('buttons', () => {
     }
     expect(x.sends).toEqual([]);
     expect((await x.tool('L1', ASK, { level: 'high', reason: 'r' })).out.result).toBe('The ask could not be delivered (no such agent); nothing changed, and your effort stays at medium.');
-    expect(x.logs).toContain('auto-effort: delivering L1\'s effort_ask to P1 failed: no such agent; nothing changed');
+    expect(x.logs).toContain('delivering L1\'s effort_ask to P1 failed: no such agent; nothing changed');
     expect((await x.tool('L1', ASK, { level: 'high', reason: 'r' })).out.result).toContain('could not be delivered');
     expect(x.sends).toHaveLength(2);
   });
@@ -1360,12 +1360,12 @@ suite('buttons', () => {
     const x = engine();
     (x as any).registered.push = undefined;
     await expect(x.sessionStart()).resolves.toBeDefined();
-    expect(x.logs.filter((line) => line.startsWith('auto-effort: registering the effort_')).map((line) => line.slice(0, 47))).toEqual([
-      'auto-effort: registering the effort_up tool fai',
-      'auto-effort: registering the effort_down tool f',
-      'auto-effort: registering the effort_auto tool f',
-      'auto-effort: registering the effort_ask tool fa',
-      'auto-effort: registering the effort_grant tool ',
+    expect(x.logs.filter((line) => line.startsWith('registering the effort_')).map((line) => line.slice(0, 34))).toEqual([
+      'registering the effort_up tool fai',
+      'registering the effort_down tool f',
+      'registering the effort_auto tool f',
+      'registering the effort_ask tool fa',
+      'registering the effort_grant tool ',
     ]);
   });
 });
@@ -1472,7 +1472,7 @@ suite('the decision log', () => {
     const x = engine(new Map(), { options: { floor: 'sideways' } });
     await x.spawned('Map X.', 'a1');
     await x.spawned('Map Y.', 'a2');
-    expect(x.logs.filter((line) => line.includes('option "floor"'))).toEqual(['auto-effort: option "floor" is "sideways", not a level (low, medium, high, xhigh, max); using the default "medium"']);
+    expect(x.logs.filter((line) => line.includes('option "floor"'))).toEqual(['option "floor" is "sideways", not a level (low, medium, high, xhigh, max); using the default "medium"']);
   });
 });
 
@@ -1598,7 +1598,7 @@ suite('plugin log adapter', () => {
     script.next = () => calls.at(-1).model === 'haiku' ? REFUSAL_403 : say('90 - stuck');
     await fail(); await x.sessionEnd();
     expect(x.logs.filter((line) => line.includes('default haiku refused'))).toEqual([]);
-    expect(x.logs.filter((line) => line.includes('plugin log'))).toHaveLength(1);
+    expect(x.logs.filter((line) => line.includes('plugin log')).map((line) => line.slice(0, 11))).toEqual(['plugin log ']);
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('high');
   });
 
@@ -1633,7 +1633,7 @@ suite('plugin log adapter', () => {
     const target = source === 'PLUGIN_LOG_DIR' ? join(dir, 'levels/auto-effort') : join(dir, '.local/state/auto-effort/logs');
     expect(await readRows(target, 'errors.jsonl')).toEqual([expect.objectContaining({ ts: '2026-10-14T15:20:31.123Z', plugin: 'auto-effort', level: 'error', event: 'answer-tool-failed', where: 'hooks/auto-effort.ts#answerButton', session: 'sess1' })]);
     expect(await readRows(target, 'warnings.jsonl')).toContainEqual(expect.objectContaining({ level: 'warning', event: 'tool-list-failed', where: 'hooks/auto-effort.ts#mainEffortTool' }));
-    expect(x.logs).toContain('auto-effort: answering mcp__auto-effort__effort_up failed: unknown level; nothing changed');
+    expect(x.logs).toContain('answering mcp__auto-effort__effort_up failed: unknown level; nothing changed');
   });
 
   it.each([
@@ -1687,6 +1687,38 @@ suite('plugin log adapter', () => {
     expect(failed[0].error).toContain('chmod: --: No such file or directory');
     // Both scopes write through one queue: one failing streak, one line.
     expect(x.logs.filter((line) => line.includes('plugin log'))).toHaveLength(1);
+  });
+
+  it('shows a failing sub-agents decision log once per failing streak, without the plugin name; every failure is a level-log row', async () => {
+    const dir = await fresh();
+    const x = engine(new Map(), { files: LEAD, env: { PLUGIN_LOG_DIR: dir }, run: realRun });
+    let full = true;
+    const write = x.$.fs.write;
+    x.$.fs.write = async (path: string, text: string) => {
+      if (full && path.endsWith('.subagent.jsonl')) throw new Error('disk full');
+      return write(path, text);
+    };
+    const shown = () => x.logs.filter((line) => line.includes("sub-agents' decision log failed"));
+    const rows = async () => (await readRows(join(dir, 'auto-effort'), 'errors.jsonl')).filter((row) => row.event === 'decision-log-write-failed');
+    await x.sessionStart();
+    await x.spawned('Go.', 'L1', { subagentType: 'lead' });
+    await x.step('L1', 'low', undefined, OPUS);
+    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThanOrEqual(1));
+    await x.spawned('Go.', 'L2', { subagentType: 'lead' });
+    await x.step('L2', 'low', undefined, OPUS);
+    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThanOrEqual(2));
+    expect(shown()).toEqual(["writing the sub-agents' decision log failed: disk full"]);
+    expect((await rows()).every((row) => row.msg === "auto-effort: writing the sub-agents' decision log failed: disk full")).toBe(true);
+    const before = (await rows()).length;
+    full = false;
+    await x.spawned('Go.', 'L3', { subagentType: 'lead' });
+    await x.step('L3', 'low', undefined, OPUS);
+    await vi.waitFor(() => expect(x.files.get(join(dir, 'auto-effort/decisions.sess1.subagent.jsonl')) ?? '').not.toBe(''));
+    full = true;
+    await x.spawned('Go.', 'L4', { subagentType: 'lead' });
+    await x.step('L4', 'low', undefined, OPUS);
+    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThan(before));
+    expect(shown()).toHaveLength(2);
   });
 
   it('session.end still ends when the decision-log write fails and the screen door throws', async () => {
@@ -1809,6 +1841,6 @@ suite('environment variables', () => {
     };
     await x.sessionStart();
     expect(x.registered.filter((spec) => spec.name !== 'set_effort')).toEqual([]);
-    expect(x.logs.join('\n')).toContain('auto-effort: reading AUTO_EFFORT_BUTTONS failed: env denied; using the option or its default');
+    expect(x.logs).toContain('reading AUTO_EFFORT_BUTTONS failed: env denied; using the option or its default');
   });
 });
