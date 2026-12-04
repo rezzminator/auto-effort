@@ -2,7 +2,7 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [3.6.0] — 2026-12-04
 
 ### Added
 
@@ -11,6 +11,7 @@ All notable changes to this plugin are recorded here. The format follows [Keep a
 ### Fixed
 
 - A decision log that cannot be written (a full disk) shows its failure on screen once until a write succeeds again, not at every tool call; each failure is still an `errors.jsonl` row. Screen lines no longer repeat the plugin's name after Claude Code's own `auto-effort:` prefix.
+- A retention sweep no longer warns when another session removed a file it listed; a failure that writes nothing still warns.
 
 ## [3.5.3] — 2026-12-03
 
