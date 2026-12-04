@@ -6,7 +6,7 @@ import { parseCommand, statusText, USAGE } from '../src/command';
 import { Controller, readSessionState, type Row, type StepPlan } from '../src/controller';
 import { EMPTY_PERSISTED, Marks, marksOf, mergeModels, readPersisted } from '../src/gate';
 import { levelsWithin } from '../src/levels';
-import { expandHome, fillSegments, RETENTION_DAYS, retentionArgv, SEGMENT_ROWS, sessionLogPath } from '../src/log';
+import { expandHome, fillSegments, RETENTION_DAYS, retentionArgv, retentionFailure, SEGMENT_ROWS, sessionLogPath } from '../src/log';
 import { modelVariant } from '../src/model';
 import { envName, PLUGIN, resolveSettings, SETTING_KEYS, type EnvValues } from '../src/settings';
 import { autoUpdateRun, type AutoUpdateIo } from '../src/auto-update';
@@ -180,7 +180,8 @@ function retainSessionFiles($: EngineInterface, st: State, started: Promise<void
     const argv = retentionArgv(id, { decisions, state });
     if (argv === undefined) return;
     const out = await $.process.run(argv, { cwd: '/', timeoutMs: RETENTION_TIMEOUT_MS });
-    if (out.exitCode !== 0) throw new Error(`exited ${String(out.exitCode)}: ${out.stderr.trim()}`);
+    const failure = retentionFailure(out);
+    if (failure !== undefined) throw new Error(failure);
   })().catch((error) => plog($, st, 'warning', 'retention-failed', `auto-effort: deleting decision logs and state files older than ${RETENTION_DAYS} days failed: ${message(error)}; they stay until the next session start`, 'hooks/auto-effort.ts#retainSessionFiles'));
 }
 

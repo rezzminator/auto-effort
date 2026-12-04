@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe as suite, expect, it } from 'vitest';
-import { fillSegments, retentionArgv, sessionLogPath } from '../plugins/auto-effort/src/log.ts';
+import { fillSegments, retentionArgv, retentionFailure, sessionLogPath } from '../plugins/auto-effort/src/log.ts';
 
 const rows = (from: number, count: number) => Array.from({ length: count }, (_, n) => `{"n":${from + n}}`);
 const text = (list: string[]) => list.join('\n') + '\n';
@@ -60,6 +60,14 @@ suite('fillSegments', () => {
     ]);
   });
 });
+
+const VANISHED = "find: '/s/a.json': No such file or directory\nfind: '/s/b.json': No such file or directory\n";
+it.each([
+  { name: 'exit 0', out: { exitCode: 0, stderr: 'find: permission denied\n' }, failure: undefined },
+  { name: 'only vanished files', out: { exitCode: 1, stderr: VANISHED }, failure: undefined },
+  { name: 'a non-zero exit with no stderr', out: { exitCode: 2, stderr: '' }, failure: 'exited 2: ' },
+  { name: 'vanished files beside a permission error', out: { exitCode: 1, stderr: `${VANISHED}find: '/s': Permission denied\n` }, failure: "exited 1: find: '/s': Permission denied" },
+])('the retention failure for $name', ({ out, failure }) => expect(retentionFailure(out)).toBe(failure));
 
 // The retention runs the real /bin/sh and find over folders of aged files.
 suite('retentionArgv', () => {

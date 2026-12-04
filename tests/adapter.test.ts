@@ -1753,12 +1753,20 @@ suite('shell runs', () => {
     expect(runs.filter(({ argv }) => argv[3] === 'retention')[1]).toEqual({ argv: retentionArgv('sess2', { decisions: '/logs/auto-effort/decisions.jsonl', state: '/fake-home/u/.local/state/auto-effort/state.json' }), cwd: '/' });
   });
 
-  it('says a failed retention as one warning row', async () => {
+  it.each([
+    ['a failure that names no vanished file', 'find: permission denied', ['exited 1: find: permission denied']],
+    ['only files another session already deleted', "%s", []],
+    ['vanished files beside a real failure', "%sfind: '/logs/auto-effort': Permission denied\n", ["exited 1: find: '/logs/auto-effort': Permission denied"]],
+  ])('says a retention that exits 1 with %s as warning rows', async (_, stderr, failures) => {
+    const vanished = "find: '/logs/auto-effort/decisions.a.jsonl': No such file or directory\nfind: '/logs/auto-effort/decisions.b.jsonl': No such file or directory\n";
     const e = engine({}, LOGS);
     const run = e.$.process.run;
-    e.$.process.run = async (argv, options) => (argv[3] === 'retention' ? { exitCode: 1, stdout: '', stderr: 'find: permission denied' } : run(argv, options));
+    const ran: string[][] = [];
+    e.$.process.run = async (argv, options) => (argv[3] === 'retention' ? (ran.push(argv), { exitCode: 1, stdout: '', stderr: stderr.replace('%s', vanished) }) : run(argv, options));
     await e.start();
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'retention-failed')).toEqual([expect.objectContaining({ level: 'warning', msg: 'auto-effort: deleting decision logs and state files older than 14 days failed: exited 1: find: permission denied; they stay until the next session start' })]));
+    await vi.waitFor(() => expect(ran).toHaveLength(1));
+    await new Promise((resolve) => setImmediate(resolve)); // the retention's result is handled in the microtasks after the run
+    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'retention-failed').map((row) => [row.level, row.msg])).toEqual(failures.map((failure) => ['warning', `auto-effort: deleting decision logs and state files older than 14 days failed: ${failure}; they stay until the next session start`])));
   });
 });
 
