@@ -35,6 +35,8 @@ type Opts = {
   reply?: (request: any) => unknown;
   /** What `$.tool.list()` answers; none listed by default. */
   toolList?: () => Promise<Array<{ name: string; description: string; mcp: boolean }>>;
+  /** What `$.session.send` answers; each call is kept in `sends`. Delivered by default. */
+  send?: (args: any) => Promise<any>;
 };
 
 function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
@@ -43,6 +45,7 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
   const env: Record<string, string | undefined> = { HOME: '/fixture-home/t', ...(opts.env ?? {}) };
   const judgeCalls: Array<{ request: any; resolve: (value: any) => void; reject: (error: unknown) => void }> = [];
   const registered: any[] = [];
+  const sends: any[] = [];
   const statuses = new Map<string, string>();
   const hooks = new Map<string, Hook>();
   const timers: Array<() => void> = [];
@@ -92,7 +95,7 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
     },
     settings: { read: async (): Promise<Record<string, unknown>> => ({}) },
     env: { get: async (name: string) => env[name] },
-    session: { cwd: async () => '/proj', id: async () => 'sess1', model: async () => 'claude-opus-5-5' },
+    session: { cwd: async () => '/proj', id: async () => 'sess1', model: async () => 'claude-opus-5-5', send: async (args: any) => (sends.push(args), opts.send ? opts.send(args) : { isDelivered: true }) },
     tool: {
       register: async (spec: any) => (registered.push(spec), { tool: `mcp__auto-effort__${spec.name}` }),
       list: opts.toolList ?? (async () => []),
@@ -172,7 +175,7 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
   };
   const sessionEnd = async (next = async () => ({})) => { if (hooks.has('session.end')) await hooks.get('session.end')!($, {}, next); };
   const compact = (agentId: string) => hooks.get('session.compact')!($, { trigger: 'auto', messages: [], agentId }, async () => ({ messages: [] }));
-  return { $, state, stored, statuses, touch, step, mainStep, spawn, spawned, complete, tool, sessionStart, sessionEnd, compact, describeTool, fireTimers, tick, logs, timers, files, judgeCalls, registered, rows };
+  return { $, state, stored, statuses, touch, step, mainStep, spawn, spawned, complete, tool, sessionStart, sessionEnd, compact, describeTool, fireTimers, tick, logs, timers, files, judgeCalls, registered, sends, rows };
 }
 
 suite('agent.spawn', () => {
@@ -394,7 +397,7 @@ suite('definition effort over the tag', () => {
     const x = engine(new Map(), { files, broken: ['/proj/.claude/agents/builder.md'] });
     await x.spawned('[effort: low]\nMap X.', 'a1', { subagentType: 'builder' });
     expect(await x.step('a1', 'high')).toBe('low');
-    expect(x.logs.join('\n')).toContain('auto-effort: reading /proj/.claude/agents/builder.md failed: EACCES; treating builder as having no definition');
+    expect(x.logs).toContain('reading /proj/.claude/agents/builder.md failed: EACCES; treating builder as having no definition');
   });
 
   it('finds a definition in the home directory and in CLAUDE_CONFIG_DIR', async () => {
@@ -542,8 +545,8 @@ suite('parentTag', () => {
     await x.sessionStart();
     await x.spawned('[effort: low]\nGo.', 'a1', { subagentType: 'builder' });
     await x.spawned('[effort: low]\nGo.', 'a2', { subagentType: 'odd' });
-    expect(x.logs).toContain('auto-effort: option "parentTag" is "maybe", not honor or ignore; using the default "honor"');
-    expect(x.logs).toContain('auto-effort: /proj/.claude/agents/odd.md effortControl.parentTag for odd is invalid (not honor or ignore); using honor');
+    expect(x.logs).toContain('option "parentTag" is "maybe", not honor or ignore; using the default "honor"');
+    expect(x.logs).toContain('/proj/.claude/agents/odd.md effortControl.parentTag for odd is invalid (not honor or ignore); using honor');
     expect(await x.step('a1', 'high')).toBe('low');
     expect(await x.step('a2', 'high')).toBe('low');
   });
@@ -598,7 +601,7 @@ suite('steering', () => {
   it('R-3: an invalid effortControl value is logged with its key and the default used', async () => {
     const x = engine(new Map(), { files: agentFile('lead', 'effort: medium\neffortControl:\n  floor: sideways') });
     await x.spawned('Go.', 'L1', { subagentType: 'lead' });
-    expect(x.logs).toContain('auto-effort: /proj/.claude/agents/lead.md effortControl.floor for lead is invalid (not a level: low, medium, high, xhigh, max); using medium');
+    expect(x.logs).toContain('/proj/.claude/agents/lead.md effortControl.floor for lead is invalid (not a level: low, medium, high, xhigh, max); using medium');
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('medium');
   });
 
@@ -913,7 +916,7 @@ suite('tripwires', () => {
     const files = agentFile('lead', 'effort: medium\neffortControl:\n  tripwires: fail1, boom');
     const { x, run } = await withLead(files, { judge: false });
     await run('npm test', 'FAIL a');
-    expect(x.logs).toContain('auto-effort: /proj/.claude/agents/lead.md effortControl.tripwires for lead is invalid ("boom" is not a tripwire (fail1, fail2, red, redispatch)); using fail1,fail2,red,redispatch');
+    expect(x.logs).toContain('/proj/.claude/agents/lead.md effortControl.tripwires for lead is invalid ("boom" is not a tripwire (fail1, fail2, red, redispatch)); using fail1,fail2,red,redispatch');
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('high');
   });
 
@@ -1109,7 +1112,7 @@ suite('struggle decay', () => {
   it('decay: a bad value is reported and the default applies', async () => {
     const option = await withLead(LEAD, { judge: false, struggleDecay: -4 });
     await option.x.step('L1', 'low', undefined, OPUS);
-    expect(option.x.logs).toContain('auto-effort: option "struggleDecay" is -4, not a whole number of at least 0; using the default 20');
+    expect(option.x.logs).toContain('option "struggleDecay" is -4, not a whole number of at least 0; using the default 20');
     await option.run('npm test', 'FAIL a');
     for (let i = 0; i < 20; i++) await option.x.step('L1', 'low', undefined, OPUS);
     expect(await option.x.step('L1', 'low', undefined, OPUS)).toBe('medium');
@@ -1134,11 +1137,14 @@ suite('buttons', () => {
   const DOWN = 'mcp__auto-effort__effort_down';
   const AUTO = 'mcp__auto-effort__effort_auto';
 
-  it('R-12: session.start registers effort_up, effort_down and effort_auto with no parameters and the spec descriptions', async () => {
+  it('R-12: session.start registers the three buttons with no parameters, effort_ask and effort_grant with theirs, and the spec descriptions', async () => {
     const x = engine();
     await x.sessionStart();
-    expect(x.registered.filter((spec) => spec.name !== 'set_effort').map((spec) => spec.name)).toEqual(['effort_up', 'effort_down', 'effort_auto']);
-    for (const spec of x.registered) expect(spec).toMatchObject({ inputSchema: { type: 'object', properties: {} } });
+    expect(x.registered.filter((spec) => spec.name !== 'set_effort').map((spec) => spec.name)).toEqual(['effort_up', 'effort_down', 'effort_auto', 'effort_ask', 'effort_grant']);
+    for (const name of ['effort_up', 'effort_down', 'effort_auto']) expect(x.registered.find((spec) => spec.name === name).inputSchema).toEqual({ type: 'object', properties: {} });
+    const schema = (name: string) => x.registered.find((spec) => spec.name === name).inputSchema;
+    expect([schema('effort_ask').required, schema('effort_ask').properties.level.enum]).toEqual([['level', 'reason'], ['low', 'medium', 'high', 'xhigh', 'max']]);
+    expect([schema('effort_grant').required, schema('effort_grant').properties.level.enum]).toEqual([['agent', 'level'], ['low', 'medium', 'high', 'xhigh', 'max', 'auto']]);
     expect(x.registered.find((spec) => spec.name === 'effort_up').description.startsWith('Raise your own reasoning effort one step for your next replies.')).toBe(true);
     expect(x.registered.find((spec) => spec.name === 'effort_down').description.startsWith('Lower your own reasoning effort one step for your next replies.')).toBe(true);
     expect(x.registered.find((spec) => spec.name === 'effort_auto').description.startsWith('Hand your reasoning effort back to the automatic rules')).toBe(true);
@@ -1191,6 +1197,88 @@ suite('buttons', () => {
       expect(called).toBe(false);
       expect(out.result).toBe('Not available here: these effort buttons do not steer the main chat. Your effort has its own control, mcp__steerer__set_effort: call it with a level, or auto. Nothing changed.');
     }
+  });
+
+  const ASK = 'mcp__auto-effort__effort_ask';
+  const GRANT = 'mcp__auto-effort__effort_grant';
+
+  it('effort_ask: a steered agent spawned by the main chat gets the message to send itself; nothing is sent, its level is unchanged and the ask is logged', async () => {
+    const { x } = await withLead();
+    await x.sessionStart();
+    const ask = await x.tool('L1', ASK, { level: 'high', reason: 'the schema change is risky' });
+    expect(ask.called).toBe(false);
+    expect(ask.out.result).toBe('Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and, as the whole message, the one line below, word for word from "auto-effort:" to its end:\nauto-effort: your sub-agent lead (agent id L1) runs at medium reasoning effort and asks for high. To grant it, call mcp__auto-effort__effort_grant({"agent":"L1","level":"high"}); not answering leaves it at medium. Its reason: the schema change is risky\nThat line is all you send. Your effort stays at medium until your parent answers; keep working. Without a SendMessage tool, carry on at medium.');
+    expect(x.sends).toEqual([]);
+    expect(await x.step('L1', 'low', undefined, OPUS)).toBe('medium');
+    expect((await x.tool('L1', ASK, { level: 'high', reason: 'again' })).out.result).toContain('You already asked for high');
+    expect(x.sends).toEqual([]);
+    const rows = await x.rows();
+    expect(rows.filter((row) => row.event === 'ask').map(({ ts, ...row }) => row)).toEqual([{ event: 'ask', agent: 'L1', type: 'lead', from: 'medium', asked: 'high', parent: 'main' }]);
+    expect(JSON.stringify(rows)).not.toContain('schema change');
+  });
+
+  it("effort_ask: a steered child of an agent goes to that agent's id, named by the name it was spawned under", async () => {
+    const x = engine(new Map(), { files: LEAD });
+    await x.spawned('Build X.', 'L2', { subagentType: 'lead', parentAgentId: 'P7', name: 'builder-2' });
+    await x.sessionStart();
+    await x.tool('L2', ASK, { level: 'xhigh', reason: 'stuck' });
+    expect(x.sends).toEqual([{ to: { agentId: 'P7' }, text: 'auto-effort: your sub-agent lead "builder-2" (agent id L2) runs at medium reasoning effort and asks for xhigh. To grant it, call mcp__auto-effort__effort_grant({"agent":"L2","level":"xhigh"}); not answering leaves it at medium. Its reason: stuck' }]);
+  });
+
+  it('effort_ask: refused, sent nothing: the main chat, an unsteered agent, a bad input; delivery failing is an error row', async () => {
+    const x = engine(new Map(), { files: LEAD, send: async () => ({ isDelivered: false, reason: 'no such agent' }) });
+    await x.spawned('Build X.', 'L1', { subagentType: 'lead', parentAgentId: 'P1' });
+    await x.sessionStart();
+    expect((await x.tool(undefined, ASK, { level: 'high', reason: 'r' })).out.result).toBe('Not available here: effort_ask asks the loop that spawned a sub-agent, and the main chat has none; no tool here sets its effort, the user sets it with /effort. Nothing was sent.');
+    expect((await x.tool('stranger', ASK, { level: 'high', reason: 'r' })).out.result).toBe("Not available here: this agent's effort is not live-controlled (its definition does not turn on effortControl), so there is no level to ask for. Nothing was sent.");
+    for (const input of [{ level: 'huge', reason: 'r' }, { level: 'high', reason: ' ' }, { level: 'high', reason: 'two\nlines' }, { level: 'high' }]) {
+      expect((await x.tool('L1', ASK, input)).out.result, JSON.stringify(input)).toBe('Nothing was sent: level must be one of low, medium, high, xhigh or max, and reason one non-empty line.');
+    }
+    expect(x.sends).toEqual([]);
+    expect((await x.tool('L1', ASK, { level: 'high', reason: 'r' })).out.result).toBe('The ask could not be delivered (no such agent); nothing changed, and your effort stays at medium.');
+    expect(x.logs).toContain('delivering L1\'s effort_ask to P1 failed: no such agent; nothing changed');
+    expect((await x.tool('L1', ASK, { level: 'high', reason: 'r' })).out.result).toContain('could not be delivered');
+    expect(x.sends).toHaveLength(2);
+  });
+
+  it('effort_ask: with no effort_grant registered nothing is sent and nothing opens', async () => {
+    const x = engine(new Map(), { files: LEAD });
+    const register = x.$.tool.register;
+    x.$.tool.register = async (spec: any) => { if (spec.name === 'effort_grant') throw new Error('schema rejected'); return register(spec); };
+    await x.spawned('Build X.', 'L1', { subagentType: 'lead', parentAgentId: 'P1' });
+    await x.sessionStart();
+    expect(x.registered.map((spec) => spec.name)).toContain('effort_ask');
+    expect((await x.tool('L1', ASK, { level: 'high', reason: 'r' })).out.result).toBe('Nothing was sent: effort_grant, the tool your parent would answer with, is not registered in this session. Your effort is unchanged.');
+    expect(x.sends).toEqual([]);
+    expect((await x.rows()).filter((row) => row.event === 'ask')).toEqual([]);
+  });
+
+  it('effort_grant: only the spawner sets the level, by id or name; it holds and the agent reads why on its next tool result', async () => {
+    const x = engine(new Map(), { files: LEAD });
+    await x.spawned('Build X.', 'L1', { subagentType: 'lead', name: 'builder-1' });
+    await x.sessionStart();
+    expect((await x.tool('P9', GRANT, { agent: 'L1', level: 'high' })).out.result).toBe('Refused: L1 was not spawned by you, and only the loop that spawned an agent sets its effort. Nothing changed.');
+    const grant = await x.tool(undefined, GRANT, { agent: 'builder-1', level: 'xhigh' });
+    expect(grant.called).toBe(false);
+    expect(grant.out.result).toBe("L1's effort is now xhigh (its range medium..xhigh); it holds until the agent calls effort_auto or you grant auto. The agent reads the change on its next tool result.");
+    expect(await x.step('L1', 'low', undefined, OPUS)).toBe('xhigh');
+    const next = await x.tool('L1', 'Read', { file_path: '/proj/a' });
+    expect(next.out.context).toEqual(['auto-effort: your reasoning effort is now xhigh — your parent set it; it holds until you call effort_auto.']);
+    expect((await x.tool(undefined, GRANT, { agent: 'L1', level: 'max' })).out.result).toBe("Nothing changed: max is outside L1's range medium..xhigh.");
+    expect((await x.tool(undefined, GRANT, { agent: 'L1', level: 'loud' })).out.result).toBe("Nothing changed: agent must be a sub-agent's id or name, and level one of low, medium, high, xhigh, max or auto.");
+    const rows = await x.rows();
+    expect(rows.filter((row) => row.event === 'grant').map(({ ts, ...row }) => row)).toEqual([{ event: 'grant', agent: 'L1', type: 'lead', from: 'medium', to: 'xhigh', by: 'main' }]);
+    expect(rows.filter((row) => row.event === 'grant-refused').map((row) => [row.agent, row.why])).toEqual([['P9', 'not-yours'], ['L1', 'range']]);
+  });
+
+  it("effort_grant: a finished or unknown agent is named missing, with the caller's own still running", async () => {
+    const x = engine(new Map(), { files: LEAD });
+    await x.spawned('Build X.', 'L1', { subagentType: 'lead' });
+    await x.spawned('Build Y.', 'L2', { subagentType: 'lead' });
+    await x.sessionStart();
+    await x.complete('L2');
+    expect((await x.tool(undefined, GRANT, { agent: 'L2', level: 'high' })).out.result).toBe('Nothing changed: no live-controlled agent L2 is running (unknown, finished, or not live-controlled). Your live-controlled agents still running: L1 (lead) at medium.');
+    expect((await x.tool('P9', GRANT, { agent: 'L9', level: 'high' })).out.result).toBe('Nothing changed: no live-controlled agent L9 is running (unknown, finished, or not live-controlled). You have no live-controlled agents running.');
   });
 
   // The plugin log rows a stand-in append command received: a warning the log holds stays off the screen.
@@ -1272,10 +1360,12 @@ suite('buttons', () => {
     const x = engine();
     (x as any).registered.push = undefined;
     await expect(x.sessionStart()).resolves.toBeDefined();
-    expect(x.logs.filter((line) => line.startsWith('auto-effort: registering the effort_')).map((line) => line.slice(0, 47))).toEqual([
-      'auto-effort: registering the effort_up tool fai',
-      'auto-effort: registering the effort_down tool f',
-      'auto-effort: registering the effort_auto tool f',
+    expect(x.logs.filter((line) => line.startsWith('registering the effort_')).map((line) => line.slice(0, 34))).toEqual([
+      'registering the effort_up tool fai',
+      'registering the effort_down tool f',
+      'registering the effort_auto tool f',
+      'registering the effort_ask tool fa',
+      'registering the effort_grant tool ',
     ]);
   });
 });
@@ -1382,7 +1472,7 @@ suite('the decision log', () => {
     const x = engine(new Map(), { options: { floor: 'sideways' } });
     await x.spawned('Map X.', 'a1');
     await x.spawned('Map Y.', 'a2');
-    expect(x.logs.filter((line) => line.includes('option "floor"'))).toEqual(['auto-effort: option "floor" is "sideways", not a level (low, medium, high, xhigh, max); using the default "medium"']);
+    expect(x.logs.filter((line) => line.includes('option "floor"'))).toEqual(['option "floor" is "sideways", not a level (low, medium, high, xhigh, max); using the default "medium"']);
   });
 });
 
@@ -1508,7 +1598,7 @@ suite('plugin log adapter', () => {
     script.next = () => calls.at(-1).model === 'haiku' ? REFUSAL_403 : say('90 - stuck');
     await fail(); await x.sessionEnd();
     expect(x.logs.filter((line) => line.includes('default haiku refused'))).toEqual([]);
-    expect(x.logs.filter((line) => line.includes('plugin log'))).toHaveLength(1);
+    expect(x.logs.filter((line) => line.includes('plugin log')).map((line) => line.slice(0, 11))).toEqual(['plugin log ']);
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('high');
   });
 
@@ -1517,12 +1607,14 @@ suite('plugin log adapter', () => {
     const x = engine(undefined, { env: { PLUGIN_LOG_DIR: dir }, run: realRun, options: {} });
     x.$.tool.register = async () => { throw new Error('registration denied'); };
     await x.sessionStart(); await x.sessionEnd();
-    expect(x.logs.filter((line) => line.includes('registration denied'))).toHaveLength(4);
+    expect(x.logs.filter((line) => line.includes('registration denied'))).toHaveLength(6);
     expect(await readRows(join(dir, 'auto-effort'), 'errors.jsonl')).toEqual([
       expect.objectContaining({ event: 'tool-register-failed', level: 'error', msg: expect.stringContaining('set_effort') }),
       expect.objectContaining({ event: 'tool-register-failed', level: 'error', msg: expect.stringContaining('effort_up') }),
       expect.objectContaining({ event: 'tool-register-failed', level: 'error', msg: expect.stringContaining('effort_down') }),
       expect.objectContaining({ event: 'tool-register-failed', level: 'error', msg: expect.stringContaining('effort_auto') }),
+      expect.objectContaining({ event: 'tool-register-failed', level: 'error', msg: expect.stringContaining('effort_ask') }),
+      expect.objectContaining({ event: 'tool-register-failed', level: 'error', msg: expect.stringContaining('effort_grant') }),
     ]);
   });
 
@@ -1541,7 +1633,7 @@ suite('plugin log adapter', () => {
     const target = source === 'PLUGIN_LOG_DIR' ? join(dir, 'levels/auto-effort') : join(dir, '.local/state/auto-effort/logs');
     expect(await readRows(target, 'errors.jsonl')).toEqual([expect.objectContaining({ ts: '2026-10-14T15:20:31.123Z', plugin: 'auto-effort', level: 'error', event: 'answer-tool-failed', where: 'hooks/auto-effort.ts#answerButton', session: 'sess1' })]);
     expect(await readRows(target, 'warnings.jsonl')).toContainEqual(expect.objectContaining({ level: 'warning', event: 'tool-list-failed', where: 'hooks/auto-effort.ts#mainEffortTool' }));
-    expect(x.logs).toContain('auto-effort: answering mcp__auto-effort__effort_up failed: unknown level; nothing changed');
+    expect(x.logs).toContain('answering mcp__auto-effort__effort_up failed: unknown level; nothing changed');
   });
 
   it.each([
@@ -1595,6 +1687,38 @@ suite('plugin log adapter', () => {
     expect(failed[0].error).toContain('chmod: --: No such file or directory');
     // Both scopes write through one queue: one failing streak, one line.
     expect(x.logs.filter((line) => line.includes('plugin log'))).toHaveLength(1);
+  });
+
+  it('shows a failing sub-agents decision log once per failing streak, without the plugin name; every failure is a level-log row', async () => {
+    const dir = await fresh();
+    const x = engine(new Map(), { files: LEAD, env: { PLUGIN_LOG_DIR: dir }, run: realRun });
+    let full = true;
+    const write = x.$.fs.write;
+    x.$.fs.write = async (path: string, text: string) => {
+      if (full && path.endsWith('.subagent.jsonl')) throw new Error('disk full');
+      return write(path, text);
+    };
+    const shown = () => x.logs.filter((line) => line.includes("sub-agents' decision log failed"));
+    const rows = async () => (await readRows(join(dir, 'auto-effort'), 'errors.jsonl')).filter((row) => row.event === 'decision-log-write-failed');
+    await x.sessionStart();
+    await x.spawned('Go.', 'L1', { subagentType: 'lead' });
+    await x.step('L1', 'low', undefined, OPUS);
+    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThanOrEqual(1));
+    await x.spawned('Go.', 'L2', { subagentType: 'lead' });
+    await x.step('L2', 'low', undefined, OPUS);
+    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThanOrEqual(2));
+    expect(shown()).toEqual(["writing the sub-agents' decision log failed: disk full"]);
+    expect((await rows()).every((row) => row.msg === "auto-effort: writing the sub-agents' decision log failed: disk full")).toBe(true);
+    const before = (await rows()).length;
+    full = false;
+    await x.spawned('Go.', 'L3', { subagentType: 'lead' });
+    await x.step('L3', 'low', undefined, OPUS);
+    await vi.waitFor(() => expect(x.files.get(join(dir, 'auto-effort/decisions.sess1.subagent.jsonl')) ?? '').not.toBe(''));
+    full = true;
+    await x.spawned('Go.', 'L4', { subagentType: 'lead' });
+    await x.step('L4', 'low', undefined, OPUS);
+    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThan(before));
+    expect(shown()).toHaveLength(2);
   });
 
   it('session.end still ends when the decision-log write fails and the screen door throws', async () => {
@@ -1695,7 +1819,7 @@ suite('environment variables', () => {
     expect(off.registered.filter((spec) => spec.name !== 'set_effort')).toEqual([]);
     const on = engine(new Map(), { env: { AUTO_EFFORT_BUTTONS: ' ' }, options: { buttons: true } });
     await on.sessionStart();
-    expect(on.registered.filter((spec) => spec.name !== 'set_effort').map((spec) => spec.name)).toEqual(['effort_up', 'effort_down', 'effort_auto']);
+    expect(on.registered.filter((spec) => spec.name !== 'set_effort').map((spec) => spec.name)).toEqual(['effort_up', 'effort_down', 'effort_auto', 'effort_ask', 'effort_grant']);
     const unset = engine(new Map(), { options: { buttons: false } });
     await unset.sessionStart();
     expect(unset.registered.filter((spec) => spec.name !== 'set_effort')).toEqual([]);
@@ -1717,6 +1841,6 @@ suite('environment variables', () => {
     };
     await x.sessionStart();
     expect(x.registered.filter((spec) => spec.name !== 'set_effort')).toEqual([]);
-    expect(x.logs.join('\n')).toContain('auto-effort: reading AUTO_EFFORT_BUTTONS failed: env denied; using the option or its default');
+    expect(x.logs).toContain('reading AUTO_EFFORT_BUTTONS failed: env denied; using the option or its default');
   });
 });

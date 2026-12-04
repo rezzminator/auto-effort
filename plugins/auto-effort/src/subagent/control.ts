@@ -8,7 +8,7 @@ import type { Effort } from './effort';
 import { collapse, packet as buildPacket, parseAnswer, type Tripwire } from './judge';
 import { clamp, isLevel, rank, step } from './ladder';
 import { returnLine, type ReturnWords } from './signals';
-import { announceLine, autoText, boundText, buttonText, unsafeText, unsteeredNote, whyChild, whyDecayed, whyJudge, whyRedispatch, whyResolved, WHY_FAIL1, WHY_FAIL2, WHY_JUDGE_FAILED, WHY_LANDING, type Direction } from './text';
+import { announceLine, askOpenText, askRangeText, askSameText, askSentText, autoText, boundText, buttonText, grantAutoText, grantRangeText, grantText, unsafeText, unsteeredNote, whyChild, whyDecayed, whyJudge, whyRedispatch, whyResolved, WHY_FAIL1, WHY_FAIL2, WHY_GRANTED, WHY_GRANTED_AUTO, WHY_JUDGE_FAILED, WHY_LANDING, type Direction } from './text';
 
 export type Row = Record<string, unknown>;
 
@@ -76,6 +76,8 @@ export class Controller {
   base: Effort;
   /** Set by a button press: no automatic rule moves the level until `onAuto`. */
   held = false;
+  /** The level an effort_ask asked for and nobody answered yet; a grant, any level change and the agent's end close it. */
+  asked: Effort | undefined = undefined;
   ownFails = 0;
   readonly reds = new Set<string>();
 
@@ -310,6 +312,7 @@ export class Controller {
     const actions = [log('button', { direction, from, to })];
     if (to === from) return { text: boundText(direction, from) + this.unsteered(), actions };
     this.level = to;
+    this.asked = undefined;
     if (!this.struggle) this.base = to;
     return { text: buttonText(direction, to, floor, ceiling) + this.unsteered(), actions };
   }
@@ -324,15 +327,70 @@ export class Controller {
     const held = this.held;
     this.held = false;
     this.line = undefined;
+    if (to !== from) this.asked = undefined;
     this.level = to;
     this.base = to;
     if (this.struggle) this.struggle.pre = to;
     return { text: autoText(to, from, floor, ceiling) + this.unsteered(), actions: [log('auto', { from, to, held })] };
   }
 
-  /** A press refused while a cache mark holds the agent's model: nothing changes, a hold included. */
-  private unsafe(direction: Direction | 'auto', mark: Unsafe): Outcome & { text: string } {
-    return { text: unsafeText(this.model, this.wire ?? this.level, recheckAt(mark)), actions: [log('button-refused', { direction, model: this.model, status: 'unsafe' })] };
+  /**
+   * effort_ask before it goes out: a refusal (outside the range, the level it has, an open ask for it, a waiting cache
+   * mark) with its text, or undefined when the ask may be sent. Nothing changes either way.
+   */
+  checkAsk(level: Effort): (Outcome & { text: string }) | undefined {
+    const waiting = this.waiting();
+    if (waiting !== undefined) return this.unsafe('ask', waiting);
+    const { floor, ceiling } = this.setup;
+    const refused = (why: string, text: string) => ({ text, actions: [log('ask-refused', { asked: level, level: this.level, why })] });
+    if (rank(level) < rank(floor) || rank(level) > rank(ceiling)) return refused('range', askRangeText(level, floor, ceiling));
+    if (level === this.level) return refused('same', askSameText(level));
+    if (this.asked === level) return refused('open', askOpenText(level, this.level));
+    return undefined;
+  }
+
+  /** The ask is open, sent by the plugin or handed to the agent to send: it stays open until a grant, a level change or the end; the level is untouched. */
+  onAskOpened(level: Effort, parent: string): Outcome & { text: string } {
+    this.asked = level;
+    return { text: askSentText(this.level), actions: [log('ask', { from: this.level, asked: level, parent })] };
+  }
+
+  /**
+   * effort_grant from the agent's spawner `by`: a level within the range becomes the level and holds as after a press;
+   * `auto` does what effort_auto does. Outside the range it is refused, never clamped. The agent hears of it through
+   * its announcement.
+   */
+  onGrant(level: Effort | 'auto', by: string): Outcome & { text: string } {
+    const waiting = this.waiting();
+    if (waiting !== undefined) return this.unsafe('grant', waiting, `${this.id}'s`);
+    const { floor, ceiling } = this.setup;
+    const asked = this.asked === undefined ? {} : { asked: this.asked };
+    const from = this.level;
+    if (level === 'auto') {
+      const to = clamp(this.home, floor, ceiling);
+      const held = this.held;
+      this.held = false;
+      this.asked = undefined;
+      this.level = to;
+      this.base = to;
+      if (this.struggle) this.struggle.pre = to;
+      this.line = this.setup.announce ? announceLine(to, WHY_GRANTED_AUTO) : undefined;
+      return { text: grantAutoText(this.id, to, floor, ceiling), actions: [log('grant', { from, to, by, auto: true, held, ...asked })] };
+    }
+    if (rank(level) < rank(floor) || rank(level) > rank(ceiling)) return { text: grantRangeText(this.id, level, floor, ceiling), actions: [log('grant-refused', { level, by, why: 'range' })] };
+    this.held = true;
+    this.asked = undefined;
+    this.level = level;
+    if (!this.struggle) this.base = level;
+    this.line = this.setup.announce ? announceLine(level, WHY_GRANTED) : undefined;
+    return { text: grantText(this.id, level, floor, ceiling), actions: [log('grant', { from, to: level, by, ...asked })] };
+  }
+
+  /** A press, ask or grant refused while a cache mark holds the agent's model: nothing changes, a hold included. */
+  private unsafe(direction: Direction | 'auto' | 'ask' | 'grant', mark: Unsafe, whose?: string): Outcome & { text: string } {
+    const event = direction === 'ask' ? 'ask-refused' : direction === 'grant' ? 'grant-refused' : 'button-refused';
+    const fields = direction === 'ask' || direction === 'grant' ? {} : { direction };
+    return { text: unsafeText(this.model, this.wire ?? this.level, recheckAt(mark), whose), actions: [log(event, { ...fields, model: this.model, status: 'unsafe' })] };
   }
 
   /** The cache mark that holds this agent's effort while it waits; undefined when none does. */
@@ -416,6 +474,7 @@ export class Controller {
   private setLevel(to: Effort, why: string): void {
     if (this.held || to === this.level) return;
     this.level = to;
+    this.asked = undefined;
     if (this.setup.announce && this.waiting() === undefined) this.line = announceLine(to, why);
   }
 

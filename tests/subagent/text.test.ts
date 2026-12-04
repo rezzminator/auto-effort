@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { announceLine, autoText, BUTTON_AUTO, BUTTON_DOWN, BUTTON_UP, boundText, buttonText, MAIN_REFUSED, mainEffortToolOf, REFUSED, whyChild, whyRedispatch } from '../../plugins/auto-effort/src/subagent/text.ts';
+import { askMessage, askRelayText, grantMissingText, MAIN_ASK_REFUSED, announceLine, autoText, BUTTON_AUTO, BUTTON_DOWN, BUTTON_UP, boundText, buttonText, MAIN_REFUSED, mainEffortToolOf, REFUSED, whyChild, whyRedispatch } from '../../plugins/auto-effort/src/subagent/text.ts';
 
 describe('button texts', () => {
   it('R-12: the three descriptions are the spec text, character for character', () => {
@@ -53,5 +53,36 @@ describe('announcements', () => {
     expect(announceLine('high', '2nd failing test run in a row')).toBe('auto-effort: your reasoning effort is now high — 2nd failing test run in a row.');
     expect(whyChild('lander', 'BLOCKED')).toBe('lander returned BLOCKED');
     expect(whyRedispatch('builder')).toBe('builder sent back a red result');
+  });
+});
+
+describe('effort_ask and effort_grant texts', () => {
+  it('the ask message names the agent, its level, the level asked, the reason and the exact grant call', () => {
+    const message = askMessage({ type: 'lead', name: 'build-x', id: 'a7', current: 'medium', asked: 'high', reason: 'the schema change touches three services', grantTool: 'mcp__auto-effort__effort_grant' });
+    expect(message.includes('\n')).toBe(false);
+    expect(message).toBe(
+      'auto-effort: your sub-agent lead "build-x" (agent id a7) runs at medium reasoning effort and asks for high. To grant it, call mcp__auto-effort__effort_grant({"agent":"a7","level":"high"}); not answering leaves it at medium. Its reason: the schema change touches three services',
+    );
+    expect(askMessage({ type: 'lead', name: undefined, id: 'a7', current: 'high', asked: 'medium', reason: 'routine now', grantTool: 'effort_grant' })).toBe(
+      'auto-effort: your sub-agent lead (agent id a7) runs at high reasoning effort and asks for medium. To grant it, call effort_grant({"agent":"a7","level":"medium"}); not answering leaves it at high. Its reason: routine now',
+    );
+  });
+
+  it('the relay answer hands the main-chat spawner message to the agent to send with SendMessage', () => {
+    expect(askRelayText('medium', 'MSG line 1\nline 2')).toBe(
+      'Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and, as the whole message, the one line below, word for word from "auto-effort:" to its end:\nMSG line 1\nline 2\nThat line is all you send. Your effort stays at medium until your parent answers; keep working. Without a SendMessage tool, carry on at medium.',
+    );
+  });
+
+  it("the main chat's ask refusal names its own effort tool, else /effort", () => {
+    expect(MAIN_ASK_REFUSED('mcp__x__set_effort')).toBe('Not available here: effort_ask asks the loop that spawned a sub-agent, and the main chat has none. Your effort has its own control, mcp__x__set_effort: call it with a level, or auto. Nothing was sent.');
+    expect(MAIN_ASK_REFUSED(undefined)).toBe('Not available here: effort_ask asks the loop that spawned a sub-agent, and the main chat has none; no tool here sets its effort, the user sets it with /effort. Nothing was sent.');
+  });
+
+  it("a grant naming no running steered agent lists the caller's own, or says there are none", () => {
+    expect(grantMissingText('ghost', [])).toBe('Nothing changed: no live-controlled agent ghost is running (unknown, finished, or not live-controlled). You have no live-controlled agents running.');
+    expect(grantMissingText('ghost', [{ id: 'a1', type: 'lead', name: 'x', level: 'high' }, { id: 'a2', type: 'builder', name: undefined, level: 'low' }])).toBe(
+      'Nothing changed: no live-controlled agent ghost is running (unknown, finished, or not live-controlled). Your live-controlled agents still running: a1 (lead, "x") at high; a2 (builder) at low.',
+    );
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Controller, steers, type Action, type Outcome, type Setup } from '../../plugins/auto-effort/src/subagent/control.ts';
 import { TRIPWIRES, type Tripwire } from '../../plugins/auto-effort/src/subagent/judge.ts';
+import type { Effort } from '../../plugins/auto-effort/src/subagent/effort.ts';
 import { DEFAULTS } from '../../plugins/auto-effort/src/subagent/settings.ts';
 import { EMPTY_PERSISTED, Marks, markUnsafe } from '../../plugins/auto-effort/src/gate.ts';
 
@@ -1059,6 +1060,9 @@ describe('the cache check', () => {
     expect(rows(c.onTestRun(FAIL), 'tripwire')).toEqual([{ event: 'tripwire', tripwire: 'fail2', level: 'high', unsafe: true }]);
     expect(c.onButton('down')).toEqual({ text: HELD('2026-10-11T13:00:20.000Z'), actions: [{ kind: 'log', row: { event: 'button-refused', direction: 'down', model: NOVA, status: 'unsafe' } }] });
     expect(c.onAuto().text).toBe(HELD('2026-10-11T13:00:20.000Z'));
+    expect(c.checkAsk('xhigh')).toEqual({ text: HELD('2026-10-11T13:00:20.000Z'), actions: [{ kind: 'log', row: { event: 'ask-refused', model: NOVA, status: 'unsafe' } }] });
+    expect(c.onGrant('xhigh', 'main')).toEqual({ text: HELD('2026-10-11T13:00:20.000Z').replace('your effort', "a1's effort"), actions: [{ kind: 'log', row: { event: 'grant-refused', model: NOVA, status: 'unsafe' } }] });
+    expect(c.held).toBe(false);
     // The trouble resolves during the wait: the level comes home, while the requests keep their effort to the wait's end.
     expect(rows(c.onTestRun(PASS), 'resolved')).toEqual([{ event: 'resolved', from: 'high', to: 'medium', requests: 1, why: 'resolved', unsafe: true }]);
     clock.t = AT + 20_000 + HOUR - 10_000;
@@ -1111,5 +1115,91 @@ describe('the cache check', () => {
     });
     expect(rows(c.onTestRun(FAIL), 'tripwire')).toEqual([{ event: 'tripwire', tripwire: 'fail1', level: 'medium', unsafe: true }]);
     expect(request(cached(5000, 100), 4).asked.send).toBe('medium');
+  });
+});
+
+describe('effort_ask', () => {
+  it('ask: a refusal names why and sends nothing; a level inside the range, not its own and not already open, may go', () => {
+    const cases: Array<[string, string | undefined]> = [
+      ['low', 'Nothing was sent: low is outside your range medium..xhigh.'],
+      ['max', 'Nothing was sent: max is outside your range medium..xhigh.'],
+      ['medium', 'Your effort is already medium; nothing was sent.'],
+      ['high', undefined],
+      ['xhigh', undefined],
+    ];
+    for (const [level, want] of cases) expect(make().checkAsk(level as Effort)?.text, level).toBe(want);
+    expect(rows(make().checkAsk('low')!)).toEqual([{ event: 'ask-refused', asked: 'low', level: 'medium', why: 'range' }]);
+  });
+
+  it('ask: sent, it changes no level and stays open: the same level again is refused, another may go', () => {
+    const c = make();
+    const out = c.onAskOpened('high', 'main');
+    expect(out.text).toBe('Asked: your request went to the loop that spawned you. Your effort stays at medium until it answers; keep working.');
+    expect(rows(out)).toEqual([{ event: 'ask', from: 'medium', asked: 'high', parent: 'main' }]);
+    expect(c.level).toBe('medium');
+    expect(c.held).toBe(false);
+    expect(c.checkAsk('high')!.text).toBe('You already asked for high and your parent has not answered; nothing was sent. Your effort stays at medium; keep working.');
+    expect(c.checkAsk('xhigh')).toBeUndefined();
+  });
+
+  it('ask: a level change by any rule closes the open ask; a press at a bound does not', () => {
+    const closers: Array<[string, (c: Controller) => unknown]> = [
+      ['tripwire', (c) => c.onTestRun(FAIL)],
+      ['button', (c) => c.onButton('up')],
+      ['grant', (c) => c.onGrant('high', 'main')],
+    ];
+    for (const [name, close] of closers) {
+      const c = make({ judge: false });
+      c.onAskOpened('xhigh', 'main');
+      close(c);
+      expect(c.asked, name).toBeUndefined();
+    }
+    const bound = make({ home: 'xhigh' });
+    bound.onAskOpened('high', 'main');
+    bound.onButton('up');
+    expect(bound.asked).toBe('high');
+  });
+});
+
+describe('effort_grant', () => {
+  it('grant: a level inside the range becomes the level and holds as after a press, and the agent is told its parent set it', () => {
+    const c = make({ judge: false });
+    c.onAskOpened('high', 'P1');
+    const out = c.onGrant('high', 'P1');
+    expect(out.text).toBe("a1's effort is now high (its range medium..xhigh); it holds until the agent calls effort_auto or you grant auto. The agent reads the change on its next tool result.");
+    expect(rows(out)).toEqual([{ event: 'grant', from: 'medium', to: 'high', by: 'P1', asked: 'high' }]);
+    expect([c.level, c.base, c.held, c.asked]).toEqual(['high', 'high', true, undefined]);
+    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now high — your parent set it; it holds until you call effort_auto.');
+    c.onTestRun(FAIL);
+    expect(c.level).toBe('high');
+  });
+
+  it('grant: unasked it works the same; with announce off nothing is announced', () => {
+    const c = make({ announce: false });
+    expect(rows(c.onGrant('xhigh', 'main'))).toEqual([{ event: 'grant', from: 'medium', to: 'xhigh', by: 'main' }]);
+    expect(c.level).toBe('xhigh');
+    expect(c.takeAnnouncement()).toBeUndefined();
+  });
+
+  it('grant: a level outside the range is refused naming the range, never clamped', () => {
+    for (const level of ['low', 'max'] as const) {
+      const c = make();
+      const out = c.onGrant(level, 'main');
+      expect(out.text).toBe(`Nothing changed: ${level} is outside a1's range medium..xhigh.`);
+      expect(rows(out)).toEqual([{ event: 'grant-refused', level, by: 'main', why: 'range' }]);
+      expect([c.level, c.held]).toEqual(['medium', false]);
+    }
+  });
+
+  it('grant auto: does what effort_auto does, the hold ended, and announces it', () => {
+    const c = make({ home: 'high', judge: false });
+    c.onButton('up');
+    const out = c.onGrant('auto', 'main');
+    expect(out.text).toBe("a1's effort is back to high, its home level (its range medium..xhigh); the automatic rules steer it again.");
+    expect(rows(out)).toEqual([{ event: 'grant', from: 'xhigh', to: 'high', by: 'main', auto: true, held: true }]);
+    expect([c.level, c.base, c.held]).toEqual(['high', 'high', false]);
+    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now high — your parent handed it back to the automatic rules.');
+    c.onTestRun(FAIL);
+    expect(c.level).toBe('xhigh');
   });
 });

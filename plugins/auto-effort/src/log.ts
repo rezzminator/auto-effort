@@ -61,6 +61,18 @@ export const RETENTION_DAYS = 14;
  */
 export const RETENTION_SCRIPT = 'm=$1; shift; s=0; while [ $# -ge 3 ]; do if [ -d "$1" ]; then find "$1" -maxdepth 1 -type f -name "$2" ! -name "$3" -mmin +"$m" -exec rm -f {} + || s=$?; fi; shift 3; done; exit $s';
 
+/**
+ * The failure text of a retention process's result, or undefined when it failed nowhere that matters: exit 0, or only
+ * `find: '…': No such file or directory` lines (GNU and BSD `find` both), a file another session's sweep removed after this
+ * `find` listed it. Any other stderr line, or a non-zero exit that wrote nothing, is the failure, named after the exit code.
+ */
+export function retentionFailure(out: { exitCode: number; stderr: string }): string | undefined {
+  if (out.exitCode === 0) return undefined;
+  const said = out.stderr.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  const lines = said.filter((line) => !/^find: .*: No such file or directory$/.test(line));
+  return said.length > 0 && lines.length === 0 ? undefined : `exited ${String(out.exitCode)}: ${lines.join('\n')}`;
+}
+
 /** `path`'s folder, and the glob of the per-session files `sessionLogPath` names after it. */
 function sessionFiles(path: string): { dir: string; all: string; dot: number } {
   const slash = path.lastIndexOf('/');

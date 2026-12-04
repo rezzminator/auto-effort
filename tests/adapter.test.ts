@@ -242,7 +242,7 @@ suite('plugin reload', () => {
     e.reload();
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'xhigh' });
-    expect(e.logs).toContain('auto-effort: reading the saved on/off, the pin and the set_effort level failed: {"enabled":false,"pin":"ultra"} is not in the expected form: pin; pin starts at its default, the rest is restored');
+    expect(e.logs).toContain('reading the saved on/off, the pin and the set_effort level failed: {"enabled":false,"pin":"ultra"} is not in the expected form: pin; pin starts at its default, the rest is restored');
   });
 
   it('keeps going and says so when the state cannot be written', async () => {
@@ -410,7 +410,7 @@ suite('turn.step', () => {
     } finally {
       spy.mockRestore();
     }
-    expect(e.logs.some((line) => line.includes('boom') && line.includes('auto-effort'))).toBe(true);
+    expect(e.logs.some((line) => line.includes('boom') && !line.startsWith('auto-effort'))).toBe(true);
     expect(await e.step({ index: 1 })).toMatchObject({ effort: 'high' });
   });
 
@@ -515,7 +515,7 @@ suite('turn.step', () => {
   it('names the saved model marks it cannot read and keeps the rest', async () => {
     const e = engine({}, { storeValue: { unsafe: {}, probation: { [OPUS]: 'two', 'claude-haiku-5-5': 1 }, graduated: [] } });
     await e.start();
-    expect(e.logs).toEqual(['auto-effort: reading the saved model marks failed: probation.claude-opus-5-5 is not in the expected form; those entries start over']);
+    expect(e.logs).toEqual(['reading the saved model marks failed: probation.claude-opus-5-5 is not in the expected form; those entries start over']);
   });
 
   it('starts off on a model the store marked unsafe, without a diagnostic toast', async () => {
@@ -1082,6 +1082,35 @@ suite('decision log', () => {
     expect(e.logRows().filter((row) => row.event === 'option-error')).toHaveLength(4);
     expect(e.logs.find((line) => line.includes('disk full'))).toContain('1 rows were not kept');
   });
+
+  it('shows a failing decision log once per failing streak, without the plugin name; every failure is a level-log row', async () => {
+    const e = engine({ floor: 'lowest' }, LOGS);
+    let full = true;
+    const write = e.$.fs.write;
+    e.$.fs.write = async (path: string, text: string) => {
+      if (full && path.includes('/decisions.')) throw new Error('disk full');
+      return write(path, text);
+    };
+    const failed = () => e.logged.filter((row) => row.event === 'decision-log-write-failed' && row.msg.includes('writing the decision log'));
+    const failures = () => failed().length;
+    const shown = () => e.logs.filter((line) => line.includes('writing the decision log failed'));
+    await e.start();
+    await vi.waitFor(() => expect(failures()).toBe(1));
+    await e.prompt();
+    await e.step({});
+    await vi.waitFor(() => expect(failures()).toBeGreaterThanOrEqual(2));
+    expect(shown()).toEqual(['writing the decision log failed: disk full; 1 rows were not kept']);
+    const rowsBefore = failures();
+    expect(failed().every((row) => row.msg.startsWith('auto-effort: writing the decision log failed: disk full; '))).toBe(true);
+    full = false;
+    await e.step({ index: 1 });
+    await vi.waitFor(() => expect(e.logRows().length).toBeGreaterThan(0));
+    full = true;
+    await e.prompt();
+    await e.step({ turnId: 't3' });
+    await vi.waitFor(() => expect(failures()).toBeGreaterThan(rowsBefore));
+    expect(shown()).toHaveLength(2);
+  });
 });
 
 // D: the state file a status line reads, and the reason as a notice; the band line is gone.
@@ -1531,7 +1560,7 @@ suite('plugin log adapter', () => {
     const spy = vi.spyOn(Controller.prototype, 'setEffort').mockImplementation(() => { throw new Error('unknown level'); });
     try {
       expect(await e.tool({ tool: TOOL, level: 'medium' })).toEqual({ result: 'Not applied: the effort stays as it was.' });
-      expect(e.logs).toContain('auto-effort: applying set_effort failed: unknown level; the effort stays as it was');
+      expect(e.logs).toContain('applying set_effort failed: unknown level; the effort stays as it was');
       // The unfixed tree has no end hook; observe missing rows as assertions, not a helper exception.
       const end = e.hooks.find((h) => h.name === 'session.end');
       if (end) await e.end();
@@ -1576,7 +1605,7 @@ suite('plugin log adapter', () => {
     expect((await e.prompt('unchanged')).text).toBe('unchanged');
     const end = e.hooks.find((h) => h.name === 'session.end');
     if (end) await e.end();
-    expect(e.logs.filter((s) => s.includes('plugin log off:'))).toEqual(['auto-effort: plugin log off: no PLUGIN_LOG_DIR and no HOME']);
+    expect(e.logs.filter((s) => s.includes('plugin log off:'))).toEqual(['plugin log off: no PLUGIN_LOG_DIR and no HOME']);
   });
 
   it.each([
@@ -1614,10 +1643,10 @@ suite('merged configuration', () => {
   it.each([
     { name: 'canonical environment', env: { AUTO_EFFORT_PLAN_LEVEL: 'medium' }, snapshot: {}, level: 'medium', diagnostic: undefined },
     { name: 'plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { planLevel: 'medium' } } } }, level: 'medium', diagnostic: undefined },
-    { name: 'unknown plugin option', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { mystery: true } } } }, level: 'high', diagnostic: 'auto-effort: pluginConfigs["auto-effort@new"].options.mystery -> pluginConfigs["auto-effort@…"].options.mystery: unknown option; not applied' },
-    { name: 'malformed plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: 42 } } }, level: 'high', diagnostic: 'auto-effort: pluginConfigs["auto-effort@new"].options -> pluginConfigs["auto-effort@…"].options: expected an options object; value was not applied' },
-    { name: 'duplicate plugin entries', env: {}, snapshot: { pluginConfigs: { 'auto-effort@a': { options: { planLevel: 'medium' } }, 'auto-effort@z': { options: { planLevel: 'xhigh' } } } }, level: 'medium', diagnostic: 'auto-effort: pluginConfigs["auto-effort@z"].options.planLevel -> pluginConfigs["auto-effort@…"].options.planLevel: displaced by the first sorted entry of auto-effort; consolidate duplicate entries' },
-    { name: 'malformed pluginConfigs', env: {}, snapshot: { pluginConfigs: 42 }, level: 'high', diagnostic: 'auto-effort: pluginConfigs is not an object; pluginConfigs["auto-effort@…"].options could not be inspected' },
+    { name: 'unknown plugin option', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { mystery: true } } } }, level: 'high', diagnostic: 'pluginConfigs["auto-effort@new"].options.mystery -> pluginConfigs["auto-effort@…"].options.mystery: unknown option; not applied' },
+    { name: 'malformed plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: 42 } } }, level: 'high', diagnostic: 'pluginConfigs["auto-effort@new"].options -> pluginConfigs["auto-effort@…"].options: expected an options object; value was not applied' },
+    { name: 'duplicate plugin entries', env: {}, snapshot: { pluginConfigs: { 'auto-effort@a': { options: { planLevel: 'medium' } }, 'auto-effort@z': { options: { planLevel: 'xhigh' } } } }, level: 'medium', diagnostic: 'pluginConfigs["auto-effort@z"].options.planLevel -> pluginConfigs["auto-effort@…"].options.planLevel: displaced by the first sorted entry of auto-effort; consolidate duplicate entries' },
+    { name: 'malformed pluginConfigs', env: {}, snapshot: { pluginConfigs: 42 }, level: 'high', diagnostic: 'pluginConfigs is not an object; pluginConfigs["auto-effort@…"].options could not be inspected' },
   ])('$name is honored or visibly diagnosed', async ({ env, snapshot, level, diagnostic }) => {
     const manifest = JSON.parse(readFileSync(new URL('../plugins/auto-effort/.claude-plugin/plugin.json', import.meta.url), 'utf8'));
     const defaults = Object.fromEntries(Object.entries(manifest.userConfig).map(([key, value]: [string, any]) => [key, value.default]));
@@ -1625,7 +1654,7 @@ suite('merged configuration', () => {
     e.$.settings.read = async () => snapshot;
     await e.start(); await e.prompt();
     expect((await e.step({})).effort).toBe(level);
-    if (diagnostic !== undefined) expect(e.logs.join('\n')).toContain(diagnostic);
+    if (diagnostic !== undefined) expect(e.logs).toContain(diagnostic);
     await e.end();
   });
 
@@ -1634,7 +1663,7 @@ suite('merged configuration', () => {
     e.$.settings.read = async () => { throw new Error('settings EACCES'); };
     await e.start();
     expect(e.logs.join('\n')).toContain('settings EACCES');
-    expect(e.logs.join('\n')).toContain('auto-effort: reading settings failed: settings EACCES; pluginConfigs["auto-effort@…"].options could not be inspected; registered options still apply');
+    expect(e.logs).toContain('reading settings failed: settings EACCES; pluginConfigs["auto-effort@…"].options could not be inspected; registered options still apply');
     await e.end();
   });
 });
@@ -1672,7 +1701,7 @@ suite('composed scopes', () => {
       return out.value.sent;
     };
     await dispatch('session.start', { cwd: '/work', surface: null, isInteractive: true });
-    expect(e.registered.map((x) => x.name).sort()).toEqual(['effort_auto', 'effort_down', 'effort_up', 'set_effort']);
+    expect(e.registered.map((x) => x.name).sort()).toEqual(['effort_ask', 'effort_auto', 'effort_down', 'effort_grant', 'effort_up', 'set_effort']);
     await dispatch('prompt.submit', { text: 'fix bug', wait: false, origin: { kind: 'composer' } });
     const spawned = await dispatch('agent.spawn', { prompt: '[effort: medium]\nBuild.', subagentType: 'worker' }, async (x: any) => ({ agentId: 'a1', model: OPUS, prompt: x.prompt }));
     expect(spawned.prompt).toBe('Build.');
@@ -1701,7 +1730,7 @@ suite('built-in effort command wiring', () => {
       const result = { text: 'host result' };
       expect(await hook!.fn(e.$, event, async (seen: unknown) => { expect(seen).toBe(event); order.push('next'); return result; })).toBe(result);
       expect(order).toEqual(['next', ' High ']);
-      if (fails) expect(e.logs.join('\n')).toContain('auto-effort: reading /effort failed: broken reader; the effort follows the session setting');
+      if (fails) expect(e.logs).toContain('reading /effort failed: broken reader; the effort follows the session setting');
     } finally { spy.mockRestore(); await e.end(); }
   });
 });
@@ -1724,12 +1753,20 @@ suite('shell runs', () => {
     expect(runs.filter(({ argv }) => argv[3] === 'retention')[1]).toEqual({ argv: retentionArgv('sess2', { decisions: '/logs/auto-effort/decisions.jsonl', state: '/fake-home/u/.local/state/auto-effort/state.json' }), cwd: '/' });
   });
 
-  it('says a failed retention as one warning row', async () => {
+  it.each([
+    ['a failure that names no vanished file', 'find: permission denied', ['exited 1: find: permission denied']],
+    ['only files another session already deleted', "%s", []],
+    ['vanished files beside a real failure', "%sfind: '/logs/auto-effort': Permission denied\n", ["exited 1: find: '/logs/auto-effort': Permission denied"]],
+  ])('says a retention that exits 1 with %s as warning rows', async (_, stderr, failures) => {
+    const vanished = "find: '/logs/auto-effort/decisions.a.jsonl': No such file or directory\nfind: '/logs/auto-effort/decisions.b.jsonl': No such file or directory\n";
     const e = engine({}, LOGS);
     const run = e.$.process.run;
-    e.$.process.run = async (argv, options) => (argv[3] === 'retention' ? { exitCode: 1, stdout: '', stderr: 'find: permission denied' } : run(argv, options));
+    const ran: string[][] = [];
+    e.$.process.run = async (argv, options) => (argv[3] === 'retention' ? (ran.push(argv), { exitCode: 1, stdout: '', stderr: stderr.replace('%s', vanished) }) : run(argv, options));
     await e.start();
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'retention-failed')).toEqual([expect.objectContaining({ level: 'warning', msg: 'auto-effort: deleting decision logs and state files older than 14 days failed: exited 1: find: permission denied; they stay until the next session start' })]));
+    await vi.waitFor(() => expect(ran).toHaveLength(1));
+    await new Promise((resolve) => setImmediate(resolve)); // the retention's result is handled in the microtasks after the run
+    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'retention-failed').map((row) => [row.level, row.msg])).toEqual(failures.map((failure) => ['warning', `auto-effort: deleting decision logs and state files older than 14 days failed: ${failure}; they stay until the next session start`])));
   });
 });
 
@@ -1751,6 +1788,6 @@ suite('registration refused by the host mode', () => {
     const e = engine({ buttons: true });
     e.$.tool.register = async () => { throw new Error('schema rejected'); };
     await e.start();
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'tool-register-failed').map((row) => row.level)).toEqual(['error', 'error', 'error', 'error']));
+    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'tool-register-failed').map((row) => row.level)).toEqual(['error', 'error', 'error', 'error', 'error', 'error']));
   });
 });
