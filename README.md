@@ -5,7 +5,7 @@
 **Claude sets its own reasoning effort. The Claude Code main chat gets a `set_effort` tool: the model raises its effort when the work turns hard and lowers it when only mechanical steps remain. A sub-agent's effort is set per spawn, and an agent that opts in steps its own effort with its trouble.**
 
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)](https://docs.claude.com/en/docs/claude-code/plugins)
-[![Version](https://img.shields.io/badge/version-3.6.0-blue)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.6.1-blue)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
 </div>
@@ -319,7 +319,7 @@ The main chat writes `decisions.<session>.jsonl`, a new numbered file every 1000
 | `turn` | A turn's summary: start and end level, steps, switches, calls, tokens. |
 | `option-error` | An option value that was rejected. |
 
-The sub-agents write `decisions.<session>.subagent.jsonl`, keeping the newest 5000 rows. Every row has `ts`, `event`, `agent` (an id, or `main`) and `type`:
+The sub-agents write `decisions.<session>.subagent.jsonl`, keeping the newest 5000 rows. Every row has `ts`, `version` (the plugin release that wrote it), `event`, `agent` (an id, or `main`) and `type`:
 
 | `event` | When |
 | --- | --- |

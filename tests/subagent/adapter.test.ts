@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Controller } from '../../plugins/auto-effort/src/subagent/control.ts';
 import { register } from '../../plugins/auto-effort/hooks/auto-effort.ts';
+import { VERSION } from '../../plugins/auto-effort/src/version.ts';
 import { MAIN_REFUSED } from '../../plugins/auto-effort/src/subagent/text.ts';
 
 // A stand-in engine: host state that outlives a re-register, a clock the test
@@ -343,6 +344,7 @@ suite('definition effort over the tag', () => {
     expect(await x.step('a1', 'medium')).toBe('high');
     expect(await x.step('a1', 'low')).toBe('high');
     expect(await x.rows()).toContainEqual(expect.objectContaining({ event: 'tag-ignored', agent: 'a1', type: 'builder', tag: 'low', effort: 'high' }));
+    expect((await x.rows()).map((row) => [Object.keys(row).slice(0, 2), row.version])).toContainEqual([['ts', 'version'], VERSION]);
   });
 
   it('after /clear the next rows go to the new session\'s file, never the old one', async () => {
@@ -1213,7 +1215,7 @@ suite('buttons', () => {
     expect((await x.tool('L1', ASK, { level: 'high', reason: 'again' })).out.result).toContain('You already asked for high');
     expect(x.sends).toEqual([]);
     const rows = await x.rows();
-    expect(rows.filter((row) => row.event === 'ask').map(({ ts, ...row }) => row)).toEqual([{ event: 'ask', agent: 'L1', type: 'lead', from: 'medium', asked: 'high', parent: 'main' }]);
+    expect(rows.filter((row) => row.event === 'ask').map(({ ts, ...row }) => row)).toEqual([{ version: VERSION, event: 'ask', agent: 'L1', type: 'lead', from: 'medium', asked: 'high', parent: 'main' }]);
     expect(JSON.stringify(rows)).not.toContain('schema change');
   });
 
@@ -1267,7 +1269,7 @@ suite('buttons', () => {
     expect((await x.tool(undefined, GRANT, { agent: 'L1', level: 'max' })).out.result).toBe("Nothing changed: max is outside L1's range medium..xhigh.");
     expect((await x.tool(undefined, GRANT, { agent: 'L1', level: 'loud' })).out.result).toBe("Nothing changed: agent must be a sub-agent's id or name, and level one of low, medium, high, xhigh, max or auto.");
     const rows = await x.rows();
-    expect(rows.filter((row) => row.event === 'grant').map(({ ts, ...row }) => row)).toEqual([{ event: 'grant', agent: 'L1', type: 'lead', from: 'medium', to: 'xhigh', by: 'main' }]);
+    expect(rows.filter((row) => row.event === 'grant').map(({ ts, ...row }) => row)).toEqual([{ version: VERSION, event: 'grant', agent: 'L1', type: 'lead', from: 'medium', to: 'xhigh', by: 'main' }]);
     expect(rows.filter((row) => row.event === 'grant-refused').map((row) => [row.agent, row.why])).toEqual([['P9', 'not-yours'], ['L1', 'range']]);
   });
 
@@ -1285,7 +1287,7 @@ suite('buttons', () => {
   const captureLog = () => {
     const rows: any[] = [];
     const run: NonNullable<Opts['run']> = async (argv) => {
-      if (argv[3] === 'plugin-log') for (let i = 10; i < argv.length; i += 2) rows.push(JSON.parse(argv[i]!));
+      if (argv[3] === 'plugin-log') for (let i = 11; i < argv.length; i += 2) rows.push(JSON.parse(argv[i]!));
       return { exitCode: 0, stdout: '', stderr: '' };
     };
     return { run, warnings: () => rows.filter((row) => row.level === 'warning').map((row) => row.msg) };
