@@ -272,7 +272,7 @@ async function flush($: EngineInterface, st: State): Promise<void> {
 function record($: EngineInterface, st: State, rows: readonly Row[]): void {
   if (rows.length === 0) return;
   const ts = new Date().toISOString();
-  st.pending.push(...rows.map((row) => ({ session: st.sessionId, line: JSON.stringify({ ts, ...row }) })));
+  st.pending.push(...rows.map((row) => ({ session: st.sessionId, line: JSON.stringify({ ts, version: VERSION, ...row }) })));
   st.writing = st.writing.then(() => flush($, st));
 }
 
@@ -932,7 +932,7 @@ function SubSetupPlugin(rt: SubRuntime, $: EngineInterface): Promise<string | un
     try { home = await $.env.get('HOME'); } catch (error) { homeError = { cause: error }; }
     try { configured = await $.env.get('PLUGIN_LOG_DIR'); } catch (error) { dirError = { cause: error }; }
     rt.pluginDir = pluginLogDir(configured, home, PLUGIN);
-    rt.pluginQueue = new PluginLogQueue(rt.pluginDir, PLUGIN);
+    rt.pluginQueue = new PluginLogQueue(rt.pluginDir, PLUGIN, VERSION);
     if (rt.pluginDir !== undefined) {
       // The decision log's $.fs.write would create the directory with the host's modes; the plugin log directory is 0700.
       let why: string | undefined;
@@ -990,7 +990,7 @@ function levelLog(rt: SubRuntime, $: EngineInterface, level: PluginLogLevel, eve
       return undefined;
     });
     const now = await $.clock.now();
-    rt.pluginQueue!.add(levelRow({ plugin: PLUGIN, level, event, msg, where, session, detail }, now));
+    rt.pluginQueue!.add(levelRow({ plugin: PLUGIN, version: VERSION, level, event, msg, where, session, detail }, now));
     rt.pluginPrepareFailed = false;
   }).catch((error) => {
     if (rt.pluginPrepareFailed) return;
@@ -1009,7 +1009,7 @@ function SubNotice(rt: SubRuntime, $: EngineInterface, level: PluginLogLevel, ev
 // so a resumed session keeps its earlier rows and no other chat shares the file.
 function SubRecord(rt: SubRuntime, $: EngineInterface, agent: string, type: string, row: SubFields): void {
   const { event, ...rest } = row;
-  rt.pending.push(JSON.stringify({ ts: new Date().toISOString(), event, agent, type, ...rest }));
+  rt.pending.push(JSON.stringify({ ts: new Date().toISOString(), version: VERSION, event, agent, type, ...rest }));
   rt.writing = rt.writing
     .then(async () => {
       const file = await decisionLog(rt, $);

@@ -80,7 +80,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
   const $ = {
     process: {
       run: async (argv: string[], _options?: unknown) => {
-        if (argv[3] === 'plugin-log') for (let i = 10; i < argv.length; i += 2) logged.push(JSON.parse(argv[i]!));
+        if (argv[3] === 'plugin-log') for (let i = 11; i < argv.length; i += 2) logged.push(JSON.parse(argv[i]!));
         return { exitCode: 0, stdout: '', stderr: '' };
       },
       spawn,
@@ -999,6 +999,8 @@ suite('decision log', () => {
     expect(rows.map((row) => row.event)).toEqual(expect.arrayContaining(['decision', 'step', 'turn']));
     expect(rows.filter((row) => row.event === 'turn')).toHaveLength(1);
     expect(rows.every((row) => typeof row.ts === 'string')).toBe(true);
+    expect(rows.map((row) => [Object.keys(row).slice(0, 2), row.version])).toContainEqual([['ts', 'version'], VERSION]);
+    expect(rows.every((row) => row.version === VERSION)).toBe(true);
     expect(JSON.stringify(rows)).not.toContain('SECRET-PROMPT-TEXT');
   });
 
@@ -1497,6 +1499,7 @@ suite('manifest', () => {
   it('keeps the version in every place and the hooks module listed', () => {
     const plugin = json('plugins/auto-effort/.claude-plugin/plugin.json');
     expect(json('package.json').version).toBe(plugin.version);
+    expect(VERSION).toBe(plugin.version);
     expect(json('plugins/auto-effort/hooks/hooks.json')).toEqual({ modules: ['./auto-effort.ts'] });
   });
 });
@@ -1507,7 +1510,7 @@ suite('plugin log adapter', () => {
     const e = engine({});
     const written: any[] = [];
     e.$.process.run = async (argv) => {
-      for (let i = 10; i < argv.length; i += 2) written.push(JSON.parse(argv[i]!));
+      for (let i = 11; i < argv.length; i += 2) written.push(JSON.parse(argv[i]!));
       return { exitCode: 0, stdout: '', stderr: '' };
     };
     await e.prompt();

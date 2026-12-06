@@ -319,7 +319,7 @@ The main chat writes `decisions.<session>.jsonl`, a new numbered file every 1000
 | `turn` | A turn's summary: start and end level, steps, switches, calls, tokens. |
 | `option-error` | An option value that was rejected. |
 
-The sub-agents write `decisions.<session>.subagent.jsonl`, keeping the newest 5000 rows. Every row has `ts`, `event`, `agent` (an id, or `main`) and `type`:
+The sub-agents write `decisions.<session>.subagent.jsonl`, keeping the newest 5000 rows. Every row has `ts`, `version` (the plugin release that wrote it), `event`, `agent` (an id, or `main`) and `type`:
 
 | `event` | When |
 | --- | --- |
