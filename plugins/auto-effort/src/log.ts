@@ -51,7 +51,7 @@ export function fillSegments(existing: string, segment: number, rows: string[], 
   return out;
 }
 
-/** Decision logs and per-session state files beside the session's own are deleted past this age, as forward-compaction keeps its own. */
+/** Decision logs and per-session state files beside the session's own are deleted past this age, as handoff-compaction keeps its own. */
 export const RETENTION_DAYS = 14;
 
 /**

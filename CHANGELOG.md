@@ -6,6 +6,7 @@ All notable changes to this plugin are recorded here. The format follows [Keep a
 
 ### Changed
 
+- the forward-compaction plugin is now handoff-compaction: tool and server names follow.
 - Sub-agents: `tripwires` defaults to `fail2,red,redispatch`: one failing test run no longer raises a steered agent, two in a row do. Flip: `tripwires: fail1,fail2,red,redispatch`.
 - Sub-agents: `struggleDecay` defaults to `8` requests, down from `20`. Flip: `struggleDecay: 20`.
 - Sub-agents: a level above an agent's home that `effort_grant` or `effort_up` holds comes home, and the hold ends, once the agent has made `struggleDecay` requests without a new tripwire; a tripwire restarts the count, the agent reads it in its announcement and the decision log gains a `hold-decayed` row. Flip: `struggleDecay: 0` keeps the hold until `effort_auto`.
