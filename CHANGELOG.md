@@ -2,6 +2,12 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The `xhigh` upshift of a long prompt or a `planUpshiftPatterns` match applies only to a prompt you send (typed, through Remote Control or as a Slack ping); a message delivered by a sub-agent, a task notification or other automation plans at `planLevel`. Hints are unchanged.
+
 ## [3.6.1] — 2026-12-06
 
 ### Fixed

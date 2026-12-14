@@ -1552,7 +1552,7 @@ on('prompt.submit', async ($, e, next) => {
       await ensureStarted($, st);
       await followSession($, st);
       await refresh($, st);
-      const out = st.ctl.onPrompt({ text: e.text, model: await $.session.model(), midTurn: e.turnId !== undefined, wait: e.wait });
+      const out = st.ctl.onPrompt({ text: e.text, model: await $.session.model(), midTurn: e.turnId !== undefined, wait: e.wait, origin: e.origin });
       record($, st, out.rows);
       publish($, st);
       // A keeper that ended is started again off the request's path; the line names it once it runs.

@@ -646,6 +646,15 @@ suite('prompt.submit', () => {
     expect(delivered.context).toBeUndefined();
   });
 
+  it('passes the prompt origin to the plan: a long machine prompt is not upshifted, a long composer one is', async () => {
+    const e = engine();
+    await e.start();
+    await e.prompt('x'.repeat(2000), { origin: { kind: 'peer' } });
+    expect(await e.step({ turnId: 't1' })).toMatchObject({ effort: 'high' });
+    await e.prompt('x'.repeat(2000), { origin: { kind: 'composer' } });
+    expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'xhigh' });
+  });
+
   it('starts a new session after /clear: its rows go to its own file and `/auto-effort off` of the last one ends', async () => {
     const e = engine({}, LOGS);
     await e.start();
