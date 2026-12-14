@@ -20,13 +20,13 @@ describe('plugin options', () => {
     }
   });
 
-  it('tripwires: the default is fail1,fail2,red,redispatch in the code, the manifest and both READMEs', () => {
-    expect(DEFAULTS.tripwires).toBe('fail1,fail2,red,redispatch');
-    expect(manifest.userConfig.tripwires).toMatchObject({ type: 'string', default: 'fail1,fail2,red,redispatch' });
+  it('tripwires: the default is fail2,red,redispatch in the code, the manifest and both READMEs', () => {
+    expect(DEFAULTS.tripwires).toBe('fail2,red,redispatch');
+    expect(manifest.userConfig.tripwires).toMatchObject({ type: 'string', default: 'fail2,red,redispatch' });
     expect(manifest.userConfig.tripwires.multiple).toBeUndefined();
     for (const [path, readme] of readmes) {
       const row = readme.split('\n').find((line) => line.startsWith('| `tripwires` |'));
-      expect(row, path).toContain('| `fail1,fail2,red,redispatch` |');
+      expect(row, path).toContain('| `fail2,red,redispatch` |');
       expect(readme, path).toContain('`effortControl.tripwires`');
     }
   });
@@ -45,13 +45,13 @@ describe('plugin options', () => {
   });
 
   it('defaults: struggleDecay agrees across code, manifest and both READMEs', () => {
-    expect(DEFAULTS.struggleDecay).toBe(20);
-    expect(manifest.userConfig.struggleDecay).toMatchObject({ type: 'number', default: 20, min: 0 });
+    expect(DEFAULTS.struggleDecay).toBe(8);
+    expect(manifest.userConfig.struggleDecay).toMatchObject({ type: 'number', default: 8, min: 0 });
     expect(manifest.userConfig.struggleDecay.multiple).toBeUndefined();
     expect(manifest.userConfig.struggleDecay.title.startsWith('struggleDecay: ')).toBe(true);
     for (const [path, readme] of readmes) {
       const row = readme.split('\n').find((line) => line.startsWith('| `struggleDecay` |'));
-      expect(row, path).toContain('| `20` |');
+      expect(row, path).toContain('| `8` |');
       expect(row, path).toContain('`effortControl.struggleDecay`');
       expect(row, path).toContain('`0`');
       expect(readme, path).toContain('`struggleDecay`');

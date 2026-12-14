@@ -8,7 +8,7 @@ import type { Effort } from './effort';
 import { collapse, packet as buildPacket, parseAnswer, type Tripwire } from './judge';
 import { clamp, isLevel, rank, step } from './ladder';
 import { returnLine, type ReturnWords } from './signals';
-import { announceLine, askOpenText, askRangeText, askSameText, askSentText, autoText, boundText, buttonText, grantAutoText, grantRangeText, grantText, unsafeText, unsteeredNote, whyChild, whyDecayed, whyJudge, whyRedispatch, whyResolved, WHY_FAIL1, WHY_FAIL2, WHY_GRANTED, WHY_GRANTED_AUTO, WHY_JUDGE_FAILED, WHY_LANDING, type Direction } from './text';
+import { announceLine, askOpenText, askRangeText, askSameText, askSentText, autoText, boundText, buttonText, grantAutoText, grantRangeText, grantText, unsafeText, unsteeredNote, whyChild, whyDecayed, whyHoldDecayed, whyJudge, whyRedispatch, whyResolved, WHY_FAIL1, WHY_FAIL2, WHY_GRANTED, WHY_GRANTED_AUTO, WHY_JUDGE_FAILED, WHY_LANDING, type Direction } from './text';
 
 export type Row = Record<string, unknown>;
 
@@ -79,6 +79,8 @@ export class Controller {
   /** The level an effort_ask asked for and nobody answered yet; a grant, any level change and the agent's end close it. */
   asked: Effort | undefined = undefined;
   ownFails = 0;
+  /** Requests since a hold above home was set, or since the last tripwire; counted by `struggleDecay` like a struggle's `quiet`. */
+  private holdQuiet = 0;
   readonly reds = new Set<string>();
 
   private struggle: Struggle | undefined;
@@ -160,6 +162,8 @@ export class Controller {
       this.struggle.quiet += 1;
     }
     actions.push(log('step', { model, requested: requested ?? null, sent, struggle: this.struggle !== undefined }));
+    if (this.raisedHold()) this.holdQuiet += 1;
+    if (this.setup.struggleDecay > 0 && this.raisedHold() && this.holdQuiet >= this.setup.struggleDecay) this.release(actions);
     if (this.struggle && this.setup.struggleDecay > 0 && this.struggle.quiet >= this.setup.struggleDecay) this.close(actions, 'decay');
     return { send: sent, actions };
   }
@@ -307,6 +311,7 @@ export class Controller {
     const to = step(this.level, direction === 'up' ? 1 : -1, floor, ceiling);
     const from = this.level;
     this.held = true;
+    this.holdQuiet = 0;
     // The press answers for itself: a line an automatic rule left undelivered would name a level the agent no longer has.
     this.line = undefined;
     const actions = [log('button', { direction, from, to })];
@@ -379,6 +384,7 @@ export class Controller {
     }
     if (rank(level) < rank(floor) || rank(level) > rank(ceiling)) return { text: grantRangeText(this.id, level, floor, ceiling), actions: [log('grant-refused', { level, by, why: 'range' })] };
     this.held = true;
+    this.holdQuiet = 0;
     this.asked = undefined;
     this.level = level;
     if (!this.struggle) this.base = level;
@@ -485,6 +491,7 @@ export class Controller {
       this.struggles += 1;
     }
     this.struggle.quiet = 0;
+    this.holdQuiet = 0;
     if (this.held || this.waiting() !== undefined) {
       actions.push(log('tripwire', { tripwire: kind, level: this.level, ...this.heldMark() }));
       return;
@@ -535,6 +542,27 @@ export class Controller {
   private resolve(actions: Action[]): void {
     if (!this.struggle || this.ownFails !== 0 || this.reds.size !== 0) return;
     this.close(actions, 'resolved');
+  }
+
+  /** Whether a press or a grant holds the level above the agent's home. */
+  private raisedHold(): boolean {
+    return this.held && rank(this.level) > rank(clamp(this.home, this.setup.floor, this.setup.ceiling));
+  }
+
+  // A hold above home that went `struggleDecay` requests without a tripwire ends: the level and the resting level go home,
+  // as after effort_auto, and the agent reads it in its announcement.
+  private release(actions: Action[]): void {
+    const { floor, ceiling, struggleDecay } = this.setup;
+    const from = this.level;
+    const to = clamp(this.home, floor, ceiling);
+    this.held = false;
+    this.holdQuiet = 0;
+    this.asked = undefined;
+    this.level = to;
+    this.base = to;
+    if (this.struggle) this.struggle.pre = to;
+    if (this.setup.announce && this.waiting() === undefined) this.line = announceLine(to, whyHoldDecayed(to, struggleDecay));
+    actions.push(log('hold-decayed', { from, to, requests: struggleDecay }));
   }
 
   // The open struggle ends and the level goes back to its pre level. A decay also clears what held it open: the

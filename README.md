@@ -20,23 +20,23 @@
 
 ```text
 set_effort({ level: "xhigh", reason: "root cause not found after two fixes" })
-→ Effort set to xhigh from your next request; it holds until this turn ends, or until you call set_effort with auto.
+→ Effort set to xhigh from your next request; it lasts 2 requests, then the planned medium returns. Call set_effort again to keep it.
 ```
 
 The tool is always loaded, never deferred behind tool search. Its description is the model's guide, one line per level between `floor` and `ceiling` (the floor's line also covers the lighter work, the ceiling's the heavier):
 
 | Level | Work the guide places there |
 | --- | --- |
-| `low` | lookups, status reports, formatting, one-line edits |
-| `medium` | edits whose every line the plan already fixes (a rename, a move, a known fix), running and reading tests |
-| `high` | debugging a known symptom, writing non-trivial code from scratch, explaining unfamiliar code |
-| `xhigh` | a decision others will build on (architecture, design trade-offs, a spec, a review verdict), or a root cause one attempt did not find |
+| `low` | no thinking: waiting, running named commands, relaying output, lookups, formatting |
+| `medium` | the working level: reading, edits a plan fixes, running and reading tests, reports |
+| `high` | thinking: debugging a known symptom, non-trivial code from scratch, explaining unfamiliar code |
+| `xhigh` | a decision others build on (architecture, a spec, a review verdict), or a root cause one attempt did not find |
 | `max` | what xhigh already failed to settle |
 
-It ends with when to move: *"Raise it the moment the work turns harder than planned: a test fails for a reason you cannot name, or a fix you were sure of did not hold. Lower it once only mechanical steps remain."*
+It ends with when to move: *"Raise it the moment thinking starts: a test fails for a reason you cannot name, or a fix you were sure of did not hold. Drop to low for mechanical stretches."*
 
 - **Arguments.** `level` (a level within the range, or `auto`; `effort` is the same field) and `reason`, a few words that go to the state file and the decision log.
-- **Lifetime.** A level applies from the next request until the turn ends, over the planned level and the test rules. The next turn starts at its planned level again. `auto` drops the model's level and hands the rest of the turn back to the automatic rules.
+- **Lifetime.** A level applies from the next request, over the planned level and the test rules. A level above the turn's planned level lasts `raiseDecay` (2) requests; the request after them runs at the planned level again and carries one line, `auto-effort: your raise ran its requests; effort is back to {level} from this request on. Call set_effort to raise it again.` A call during those requests restarts the count at the level it names. A level at or below the planned level holds until the turn ends. With `raiseDecay` 0 every level holds until the turn ends. The next turn starts at its planned level again. `auto` drops the model's level and hands the rest of the turn back to the automatic rules.
 - **Inside a turn.** Claude Code moves a running turn to a new level only behind a user message that holds text, so a change after a tool result alone would wait for the next prompt. After a change inside a turn (`set_effort`, a failing-test rise, a passing run's return) the plugin appends one short line behind that tool result, `auto-effort: effort is {level} from this request on.`, which the model reads and the person does not see as typed; the next request then goes at the new level.
 - **What outranks it.** Your `/effort` pin, `/auto-effort off`, a model the gate leaves alone and a model that takes no effort level. In each case the call is refused and the answer says why. A sub-agent's call is refused: `set_effort` is the main chat's.
 
@@ -69,15 +69,15 @@ It is built against the plugin API of Claude Code 2.1.296 (`types/claude-code.d.
 
 ## A main-chat turn
 
-1. **The planned level.** The turn's first request runs at `planLevel` (`high`). A prompt longer than `planUpshiftChars` (1500 characters) or matching one of `planUpshiftPatterns` (none by default) starts at `xhigh` instead, when `planLevel` is below it.
+1. **The planned level.** The turn's first request runs at `planLevel` (`medium`), whatever the prompt's length. A prompt longer than `planUpshiftChars` (0, off) or matching one of `planUpshiftPatterns` (none by default) starts at `xhigh` instead, when `planLevel` is below it.
 2. **The reminder.** With `turnReminder` on, the prompt carries one line:
 
    ```text
-   Your reasoning effort starts this turn at high, and this first response runs at high. Call set_effort only when the work ahead needs another level; a level you set lasts until this turn ends, and with no call the turn stays at high.
+   Your reasoning effort starts this turn at medium, this response included. Call set_effort for another level: a raise lasts 2 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.
    ```
 
    A length or pattern upshift adds why (`because the prompt is long (2210 characters)`). When the prompt matches `hintPatterns` (design, architecture, trade-offs, root causes, specs, "think hard", ultrathink), the line names up to three matched words and the guide's level for that work, held within the range, and leaves the call to the model. Hints never move the planned level.
-3. **The model's call.** `set_effort` sets the level for the rest of the turn ([above](#the-model-picks-its-effort)).
+3. **The model's call.** `set_effort` raises the level for `raiseDecay` requests, or lowers it for the rest of the turn ([above](#the-model-picks-its-effort)). Nothing lowers the level by itself: low is the model's call.
 4. **Failing tests raise it.** A call of a `failureTools` tool (`Bash`) whose command matches `testCommandPatterns` is a test run; its result fails when it matches `failurePatterns` and passes otherwise. A run sent to the background counts nothing. After `escalateAfterFailures` (2) failing runs in a row, the level rises one step, up to the ceiling, and the result carries one line:
 
    ```text
@@ -158,7 +158,7 @@ You coordinate the build. Spawn builders, check their returns, run the tests, th
 | `effortControl.landing` | Agent types, separated by spaces or commas or given as a YAML list (`- lander` lines): spawning one lowers the agent one step below its home level. |
 | `effortControl.judge` | `on` or `off`: ask the judge at a tripwire, or raise one step mechanically (default: the option). |
 | `effortControl.tripwires` | The armed tripwires, comma-separated or a YAML list (`fail1`, `fail2`, `red`, `redispatch`; empty arms none), such as `red, redispatch` for an agent that writes its tests first (default: the option). |
-| `effortControl.struggleDecay` | Requests without a new tripwire after which a raised level comes home; `0` turns it off (default: the option). |
+| `effortControl.struggleDecay` | Requests without a new tripwire after which a raised level, or a hold above home, comes home; `0` turns it off (default: the option). |
 | `effortControl.parentTag` | `honor` or `ignore`: whether a tag beats this type's `effort:` (default: the option). Read even when steering is off, and it alone never turns steering on: `effortControl:` holding only `parentTag: ignore` pins a type at its own `effort:` without steering it. |
 | `effortControl.enabled` | `on` or `off`; on by default when any nested key other than `parentTag` is present. |
 
@@ -168,19 +168,19 @@ A steered agent starts at its **home** level: its tag, else its definition's `ef
 
 | Moment | What happens |
 | --- | --- |
-| The agent's own test run fails: the 1st failing run, the 2nd in a row, then every even count (4th, 6th, …) | A **tripwire** (`fail1`, `fail2`). A test run is a foreground Bash call whose commands match `testCommandPatterns`. The call is split into its commands; heredoc bodies and `readOnlyCommands` programs are skipped, so a brief written with `cat <<'EOF'` that mentions `pytest` is not a test run. It fails when its result is an error or matches `failurePatterns`. |
+| The agent's own test run fails: the 1st failing run, the 2nd in a row, then every even count (4th, 6th, …) | A **tripwire** (`fail1`, `fail2`); by default only `fail2` is armed, so one failing run raises nothing and a second in a row does. A test run is a foreground Bash call whose commands match `testCommandPatterns`. The call is split into its commands; heredoc bodies and `readOnlyCommands` programs are skipped, so a brief written with `cat <<'EOF'` that mentions `pytest` is not a test run. It fails when its result is an error or matches `failurePatterns`. |
 | A sub-agent returns a red line (a `redWords` word first on a line of its final answer, or in a file the agent reads) | A tripwire (`red`), and that unit is marked red. A final answer counts on its token alone, in its first 15 lines. The unit is the name after the token, else the child's type; for a file read, the child's type comes first. A file read is a `Read`, or a shell call that runs only read-only programs; there only the first non-blank line counts, in its strict form. |
 | The agent sends a message to a red child, or spawns a type that has a red child | A tripwire (`redispatch`). |
 | A tripwire armed in `tripwires` (a disarmed one is only counted) | A struggle opens at the level the agent had outside trouble. With the judge off (the default), the level rises one step, up to the ceiling (`mechanical`). With it on, the judge is asked, detached: requests go at the old level until it answers. A call already in flight for this struggle makes the tripwire a no-op (`judge-busy`). |
 | The judge answers | A probability at or above `judgeRaiseAt` raises the level one step; below it the level holds. The judge never lowers. A late answer for a closed struggle is dropped (`judge-stale`). |
 | The judge times out, fails or answers off-format | The level rises one step (`judge-failed`). |
 | A test run passes and no unit is red, or a `greenWords` return clears the last red unit while the agent's own test runs are not failing | The struggle is **resolved**: the level returns to what it was before. |
-| `struggleDecay` (20) requests of the agent's own pass with no new tripwire | The struggle is resolved by decay: the level returns, the open red units are cleared and the failure streak resets. `0` turns decay off. |
+| `struggleDecay` (8) requests of the agent's own pass with no new tripwire | The struggle is resolved by decay: the level returns, the open red units are cleared and the failure streak resets. A hold above home decays on the same count. `0` turns decay off. |
 | The agent spawns a `landing` type | Its resting level becomes one step below home, held at the floor. |
-| The agent calls `effort_up` or `effort_down` | One step, within the range; outside a struggle it also moves the resting level. The level is then **held**: no tripwire, judge answer, resolution, decay or landing moves it. Tripwires are still counted. |
+| The agent calls `effort_up` or `effort_down` | One step, within the range; outside a struggle it also moves the resting level. The level is then **held**: no tripwire, judge answer, resolution, struggle decay or landing moves it. Tripwires are still counted. A hold above the agent's home level ends by itself once the agent makes `struggleDecay` requests without a new tripwire (a tripwire restarts the count): the level goes home as after `effort_auto` and the agent's announcement says so. A hold at or below home never decays. |
 | The agent calls `effort_auto` | The hold ends: the level and the resting level go back to home, and the automatic rules steer again. |
 | The agent calls `effort_ask` with a level and a reason | The message names the agent, its level, the level asked, the reason and the exact `effort_grant` call that grants it. For an agent its parent agent spawned, the plugin sends it; for an agent the main chat spawned, the answer carries it and the agent sends it with its own SendMessage tool. The agent's level does not change. |
-| The spawner calls `effort_grant` with the agent's id or name and a level | The level becomes the agent's, held as after `effort_up`; `auto` does what `effort_auto` does. The agent reads the change on its next tool result. |
+| The spawner calls `effort_grant` with the agent's id or name and a level | The level becomes the agent's, held as after `effort_up` (a level above its home decays with `struggleDecay`); `auto` does what `effort_auto` does. The agent reads the change on its next tool result. |
 | The agent finishes | An `end` row sums up its requests by level, struggles and judge calls. |
 
 **The judge** is off by default (`judge: false`): every tripwire raises the effort one step. Turn it on with the `judge` option or per agent with `effortControl.judge: on`. Then each tripwire makes one `judgeModel` call (`haiku`, at `judgeEffort` `xhigh`, dropped after `judgeTimeoutMs`) that estimates the probability that the trouble continues.
@@ -197,7 +197,7 @@ A steered agent starts at its **home** level: its tag, else its definition's `ef
 | --- | --- |
 | `/auto-effort` or `/auto-effort status` | The level held and what decided it, the gate state of the current model, option errors and the settings in effect. |
 | `/auto-effort off` / `on` | Stops or resumes steering for this session. `on` also releases a `/effort` pin. |
-| `/auto-effort set <key> <value>` | Saves one of the main chat's single-valued options through `/config`'s own writer: `floor`, `ceiling`, `planLevel`, `planUpshiftChars`, `turnReminder`, `escalateAfterFailures`, `lowerOnPass`, `userEffortPins`, `unknownModels`, `probationSwitches`, `canaryThreshold`, `cacheTtlSeconds`, `statusLine`, `stateFile`. An environment variable of that option still overrides it. The lists and the sub-agent options are edited in `/config` or `settings.json`. |
+| `/auto-effort set <key> <value>` | Saves one of the main chat's single-valued options through `/config`'s own writer: `floor`, `ceiling`, `planLevel`, `planUpshiftChars`, `raiseDecay`, `turnReminder`, `escalateAfterFailures`, `lowerOnPass`, `userEffortPins`, `unknownModels`, `probationSwitches`, `canaryThreshold`, `cacheTtlSeconds`, `statusLine`, `stateFile`. An environment variable of that option still overrides it. The lists and the sub-agent options are edited in `/config` or `settings.json`. |
 | `/auto-effort clear [model]` | Lifts the cache check's mark from one model, or from every model. A name with a context window (`claude-opus-5-5[1m]`) lifts that window's mark alone; a bare name lifts the mark of every window of that model. |
 
 ## Options
@@ -247,8 +247,8 @@ An unset or blank variable is absent. A variable that does not fit is reported b
 | `models` | `AUTO_EFFORT_MODELS` | `subagent:*` | Scope-tagged entries: main:model=allow\|probation\|deny and subagent:model-prefix, where subagent:* is every model. Unqualified entries are rejected. A main-chat model no entry names follows unknownModels. |
 | `judge` | `AUTO_EFFORT_JUDGE` | `false` | Off (default): every tripwire (a failing test run, a sub-task that returned red, a red result sent back) raises the effort one step. On: a tripwire makes one cheap model call that estimates the probability that the trouble continues; the effort rises one step only when it is at least judgeRaiseAt. An agent's `effortControl.judge` overrides it. |
 | `judgeRaiseAt` | `AUTO_EFFORT_JUDGE_RAISE_AT` | `25` | With the judge on: a probability (0 to 100) at or above this raises the effort one step; below it the effort holds. The judge never lowers it. |
-| `tripwires` | `AUTO_EFFORT_TRIPWIRES` | `fail1,fail2,red,redispatch` | The armed tripwires, comma-separated: `fail1` (the first failing test run), `fail2` (the 2nd failing run in a row, then every even count), `red` (a sub-task returned red), `redispatch` (a red result sent back). A disarmed tripwire is counted but raises nothing; empty arms none. An agent's `effortControl.tripwires` overrides it. |
-| `struggleDecay` | `AUTO_EFFORT_STRUGGLE_DECAY` | `20` | A steered agent's open struggle ends once it has made this many requests without a new tripwire: its effort returns to the level it had before, and the red sub-agent returns still open and the failing-test streak are cleared. A later tripwire opens a new struggle. `0` turns it off. An agent's `effortControl.struggleDecay` overrides it. |
+| `tripwires` | `AUTO_EFFORT_TRIPWIRES` | `fail2,red,redispatch` | The armed tripwires, comma-separated: `fail1` (the first failing test run), `fail2` (the 2nd failing run in a row, then every even count), `red` (a sub-task returned red), `redispatch` (a red result sent back). A disarmed tripwire is counted but raises nothing; empty arms none. An agent's `effortControl.tripwires` overrides it. |
+| `struggleDecay` | `AUTO_EFFORT_STRUGGLE_DECAY` | `8` | A steered agent's open struggle ends once it has made this many requests without a new tripwire: its effort returns to the level it had before, and the red sub-agent returns still open and the failing-test streak are cleared. A later tripwire opens a new struggle. The same count ends a hold above the agent's home level that `effort_grant` or `effort_up` set: the effort returns home and the hold ends. `0` turns it off. An agent's `effortControl.struggleDecay` overrides it. |
 | `judgeModel` | `AUTO_EFFORT_JUDGE_MODEL` | `haiku` | The model alias or id of the judge call (it costs one call per tripwire). |
 | `judgeEffort` | `AUTO_EFFORT_JUDGE_EFFORT` | `xhigh` | The reasoning effort of the judge call: low, medium, high, xhigh or max. |
 | `judgeTimeoutMs` | `AUTO_EFFORT_JUDGE_TIMEOUT_MS` | `45000` | A judge call that has not answered after this many milliseconds is dropped and the effort rises one step instead. |
@@ -261,10 +261,11 @@ An unset or blank variable is absent. A variable that does not fit is reported b
 | `greenWords` | `AUTO_EFFORT_GREEN_WORDS` | `DONE`<br>`PASS`<br>`FIXED` | Like redWords, for a return that clears an earlier red one from the same unit. |
 | `agentDirs` | `AUTO_EFFORT_AGENT_DIRS` | *(none)* | One directory per entry, searched after .claude/agents of the project, of CLAUDE_CONFIG_DIR and of the home directory, for the definition of an agent type (its effort and effortControl). |
 | `logPackets` | `AUTO_EFFORT_LOG_PACKETS` | `false` | On: judge rows carry the snapshot sent to the judge and its answer, which holds the agent's opening brief and last words. Off: they do not. |
-| `planLevel` | `AUTO_EFFORT_PLAN_LEVEL` | `high` | The effort the first request of every turn runs at, before the model has said what the work needs: low, medium, high, xhigh or max. |
+| `planLevel` | `AUTO_EFFORT_PLAN_LEVEL` | `medium` | The effort the first request of every turn runs at, before the model has said what the work needs: low, medium, high, xhigh or max. |
 | `planUpshiftPatterns` | `AUTO_EFFORT_PLAN_UPSHIFT_PATTERNS` | *(none)* | One regular expression per entry, matched case-insensitively against the prompt. A prompt that matches any entry starts its turn at xhigh instead of planLevel. |
 | `hintPatterns` | `AUTO_EFFORT_HINT_PATTERNS` | `\bdesign`<br>`\barchitect`<br>`\btrade-?offs?\b`<br>`\broot[- ]?causes?\b`<br>`\bspec(s\|ced\|ification)?\b`<br>`\bthink (hard\|harder\|deeply\|carefully\|it through)\b`<br>`\bultrathink\b` | Main chat only. Regular expressions matched case-insensitively against the prompt. The reminder names up to three matching words as hints to the model; they never change the planned level. |
-| `planUpshiftChars` | `AUTO_EFFORT_PLAN_UPSHIFT_CHARS` | `1500` | A prompt longer than this many characters starts its turn at xhigh instead of planLevel. |
+| `planUpshiftChars` | `AUTO_EFFORT_PLAN_UPSHIFT_CHARS` | `0` | A prompt longer than this many characters starts its turn at xhigh instead of planLevel; 0 turns the length upshift off. |
+| `raiseDecay` | `AUTO_EFFORT_RAISE_DECAY` | `2` | A level the model sets with set_effort above the turn's planned level goes out on this many requests, then the turn runs at its planned level again; calling set_effort again restarts the count. 0 holds a raise until the turn ends. |
 | `turnReminder` | `AUTO_EFFORT_TURN_REMINDER` | `true` | On: each prompt carries one line naming the effort the turn starts at and asking the model to call set_effort only when the work needs another level. Off: only the tool's description asks for the call. |
 | `escalateAfterFailures` | `AUTO_EFFORT_ESCALATE_AFTER_FAILURES` | `2` | After this many failing test runs in a row in one turn the effort rises one step, up to the ceiling, for the requests that follow; the count then starts again. A passing test run sets the count back to 0. |
 | `lowerOnPass` | `AUTO_EFFORT_LOWER_ON_PASS` | `true` | On: the first passing test run after a rise returns the effort to the level the turn had before its failing streak raised it (never below floor), unless the model set a level with set_effort since. Off: the raised level holds until the turn ends. |
@@ -288,7 +289,7 @@ One JSON line per session at `stateFile` (`state.<session>.json`), rewritten who
 | `mode` | `level` | When |
 | --- | --- | --- |
 | `auto` | The level the turn runs at; `null` before the first turn | The automatic rules decide: the planned level, test-failure rises. |
-| `model` | The model's own level | The model set it with `set_effort`; it holds until the turn ends or `set_effort` with `auto`. |
+| `model` | The model's own level | The model set it with `set_effort`; a raise holds for `raiseDecay` requests, any other level until the turn ends or `set_effort` with `auto`. |
 | `pin` | Your `/effort` level | You set `/effort`; `/effort auto` or `/auto-effort on` resumes. |
 | `off` | `null` | `/auto-effort off`, the model gate leaves the model untouched, or the model takes no effort level. |
 

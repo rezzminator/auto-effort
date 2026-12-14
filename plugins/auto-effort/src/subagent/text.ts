@@ -79,6 +79,8 @@ export const whyJudge = (reason: string): string => `judge: ${reason === '' ? 'n
 export const whyResolved = (level: string): string => `the trouble is resolved, back to ${level}`;
 export const whyDecayed = (level: string, requests: number): string => `no new trouble for ${requests} requests, back to ${level}`;
 
+export const whyHoldDecayed = (level: string, requests: number): string => `no new trouble for ${requests} requests, your raised effort is back to ${level}; effort_up raises it again`;
+
 /** What a steered agent reads after its parent set its level with effort_grant. */
 export const WHY_GRANTED = 'your parent set it; it holds until you call effort_auto';
 export const WHY_GRANTED_AUTO = 'your parent handed it back to the automatic rules';

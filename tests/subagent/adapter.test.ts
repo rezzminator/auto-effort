@@ -105,7 +105,7 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
       complete: (request: any) => (opts.reply ? Promise.resolve(opts.reply(request)) : new Promise<any>((resolve, reject) => judgeCalls.push({ request, resolve, reject }))),
     },
   };
-  (register as Hook)((name: string, fn: Hook) => hooks.set(name, fn), { stateFile: '', unknownModels: 'off', ...(opts.options ?? {}), models: (Array.isArray(opts.options?.models) ? opts.options.models : ['claude-opus-5-5', 'claude-fable-5-1', 'claude-sonnet-5-5']).map((x: string) => `subagent:${x}`) });
+  (register as Hook)((name: string, fn: Hook) => hooks.set(name, fn), { stateFile: '', unknownModels: 'off', tripwires: 'fail1,fail2,red,redispatch', ...(opts.options ?? {}), models: (Array.isArray(opts.options?.models) ? opts.options.models : ['claude-opus-5-5', 'claude-fable-5-1', 'claude-sonnet-5-5']).map((x: string) => `subagent:${x}`) });
 
   async function step(agentId: string | undefined, effort: string | number | undefined, signal = new AbortController().signal, model = 'm', answer = '', usage?: Record<string, number>): Promise<string | undefined> {
     let sent: string | undefined;
@@ -648,7 +648,7 @@ suite('steering', () => {
     const cached = (read: number, write: number) => ({ input_tokens: 10, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write });
     const { x, run } = await withLead(LEAD, { judge: false, models: ['*'], unknownModels: 'probation' });
     await x.sessionStart();
-    expect(await x.mainStep('xhigh', 't1', NOVA)).toBe('high');
+    expect(await x.mainStep('xhigh', 't1', NOVA)).toBe('medium');
     expect(await x.step('L1', 'low', undefined, NOVA, '', cached(0, 5000))).toBe('medium');
     await run('npm test', 'FAIL a');
     expect(await x.step('L1', 'low', undefined, NOVA, '', cached(200, 100))).toBe('high');
@@ -926,6 +926,8 @@ suite('tripwires', () => {
     const { x, run } = await withLead(LEAD, { judge: false, tripwires: 'boom' });
     await run('npm test', 'FAIL a');
     expect(x.logs.filter((line) => line.includes('option "tripwires"'))).toHaveLength(1);
+    expect(await x.step('L1', 'low', undefined, OPUS)).toBe('medium');
+    await run('npm test', 'FAIL a');
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('high');
   });
 
@@ -1093,10 +1095,10 @@ suite('struggle decay', () => {
     expect(await resolvedRows(x)).toEqual([expect.objectContaining({ agent: 'L1', from: 'high', to: 'medium', requests: 3, why: 'decay' })]);
   });
 
-  it('decay: the default is 20 requests', async () => {
+  it('decay: the default is 8 requests', async () => {
     const { x, run } = await withLead(LEAD, { judge: false });
     await run('npm test', 'FAIL a');
-    for (let i = 0; i < 20; i++) expect(await x.step('L1', 'low', undefined, OPUS)).toBe('high');
+    for (let i = 0; i < 8; i++) expect(await x.step('L1', 'low', undefined, OPUS)).toBe('high');
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('medium');
   });
 
@@ -1114,9 +1116,9 @@ suite('struggle decay', () => {
   it('decay: a bad value is reported and the default applies', async () => {
     const option = await withLead(LEAD, { judge: false, struggleDecay: -4 });
     await option.x.step('L1', 'low', undefined, OPUS);
-    expect(option.x.logs).toContain('option "struggleDecay" is -4, not a whole number of at least 0; using the default 20');
+    expect(option.x.logs).toContain('option "struggleDecay" is -4, not a whole number of at least 0; using the default 8');
     await option.run('npm test', 'FAIL a');
-    for (let i = 0; i < 20; i++) await option.x.step('L1', 'low', undefined, OPUS);
+    for (let i = 0; i < 8; i++) await option.x.step('L1', 'low', undefined, OPUS);
     expect(await option.x.step('L1', 'low', undefined, OPUS)).toBe('medium');
     const frontmatter = await withLead(agentFile('lead', 'effort: medium\neffortControl:\n  struggleDecay: soon'), { judge: false, struggleDecay: 2 });
     expect(frontmatter.x.logs.filter((line) => line.includes('effortControl.struggleDecay'))).toEqual([expect.stringContaining('"soon" is not a whole number of at least 0); using 2')]);

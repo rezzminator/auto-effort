@@ -2,15 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { Controller, readSessionState, type Row } from '../plugins/auto-effort/src/controller.ts';
 import { EMPTY_PERSISTED, markUnsafe, type Persisted } from '../plugins/auto-effort/src/gate.ts';
 import { resolveSettings } from '../plugins/auto-effort/src/settings.ts';
-import { deescalationLine, escalationLine, handBackText, heldLine, levelNote, setText } from '../plugins/auto-effort/src/text.ts';
+import { decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, setText } from '../plugins/auto-effort/src/text.ts';
 
 const OPUS = 'claude-opus-5-5';
 const NOVA = 'claude-nova-9';
 const TOOL = 'mcp__auto-effort__set_effort';
 const usage = (input: number, cacheRead: number, cacheWrite: number, output = 100) => ({ input_tokens: input, output_tokens: output, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite });
 
-// The model rows this plugin shipped until it named no model, set here as a user's own: the suite runs under them unless a test passes its own base.
-const CONFIGURED = { models: ['claude-opus-5-5=allow', 'claude-fable-5-1=allow', 'claude-fable-5-2=probation', 'claude-sonnet-5-5=probation', 'claude-haiku-5-5=probation', 'claude-sonnet-5=deny'], unknownModels: 'off' };
+// The model rows this plugin shipped until it named no model, and the planning it shipped until turns planned at medium with no
+// length upshift, set here as a user's own: the suite runs under them unless a test passes its own base.
+const SHIPPED_PLAN = { planLevel: 'high', planUpshiftChars: 1500 };
+const CONFIGURED = { models: ['claude-opus-5-5=allow', 'claude-fable-5-1=allow', 'claude-fable-5-2=probation', 'claude-sonnet-5-5=probation', 'claude-haiku-5-5=probation', 'claude-sonnet-5=deny'], unknownModels: 'off', ...SHIPPED_PLAN };
 
 // A controller on a clock the test moves, and the rows every call returned.
 function rig(raw: Record<string, unknown> = {}, persisted: Persisted = EMPTY_PERSISTED, base: Record<string, unknown> = CONFIGURED) {
@@ -190,6 +192,116 @@ describe('set_effort (R3, R6)', () => {
     expect(r.ctl.sessionState()).toMatchObject({ pin: null });
     r.prompt();
     expect(r.step('t3', 0, { effort: 'xhigh' }).plan).toMatchObject({ send: 'high', source: 'plan' });
+  });
+});
+
+// M1, M2: with default options every turn plans at medium, whatever the prompt's length.
+it('plans a turn at medium with default options, for a 5,000-character prompt too', () => {
+  const r = rig({}, EMPTY_PERSISTED, {});
+  expect(r.prompt('x'.repeat(5000)).reminder).toBe('Your reasoning effort starts this turn at medium, this response included. Call mcp__auto-effort__set_effort for another level: a raise lasts 2 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.');
+  expect(r.step('t1', 0).plan).toMatchObject({ send: 'medium', level: 'medium', source: 'plan', reason: 'planning turn' });
+});
+
+// M3: a level set above the turn's planned level goes out on `raiseDecay` requests, then the plan returns with a note; any other level holds.
+describe('a raise decays (M3)', () => {
+  const levels = (r: ReturnType<typeof rig>, from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => r.step('t1', from + i).plan).map((p) => `${p.level}:${p.source}`);
+  const decays = (r: ReturnType<typeof rig>) => r.rows.filter((row) => row.event === 'decay');
+  function raised(raw: Record<string, unknown> = {}) {
+    const r = rig({ planLevel: 'medium', ...raw });
+    r.prompt();
+    r.step('t1', 0);
+    return r;
+  }
+
+  it('sends a raise on 2 requests, then the planned level with one decay note and one decay row', () => {
+    const r = raised();
+    expect(r.set({ level: 'xhigh', reason: 'root cause' }).text).toBe(setText('xhigh', 'xhigh', 'low', 'xhigh', { requests: 2, planned: 'medium' }));
+    expect(r.note()).toBe(levelNote('xhigh'));
+    expect(levels(r, 1, 2)).toEqual(['xhigh:model', 'xhigh:model']);
+    expect(r.ctl.stateNow()).toEqual({ version: 3, mode: 'auto', level: 'medium', reason: 'planning turn' });
+    expect(r.note()).toBe(decayNote('medium', TOOL));
+    expect(r.note()).toBeUndefined();
+    expect(levels(r, 3, 4)).toEqual(['medium:plan', 'medium:plan']);
+    expect(r.step('t1', 5).plan.send).toBe('medium');
+    expect(decays(r)).toEqual([{ event: 'decay', turnId: 't1', from: 'xhigh', to: 'medium', requests: 2 }]);
+  });
+
+  it('restarts the count when set_effort raises again on the hold\'s last request', () => {
+    const r = raised();
+    r.set({ level: 'xhigh' });
+    expect(levels(r, 1, 2)).toEqual(['xhigh:model', 'xhigh:model']);
+    r.set({ level: 'xhigh' });
+    expect(r.note()).toBeUndefined();
+    expect(levels(r, 3, 5)).toEqual(['xhigh:model', 'xhigh:model', 'medium:plan']);
+  });
+
+  it('restarts the count at the level a raise during the hold names', () => {
+    const r = raised();
+    r.set({ level: 'high' });
+    expect(levels(r, 1, 1)).toEqual(['high:model']);
+    r.set({ level: 'xhigh' });
+    expect(levels(r, 2, 4)).toEqual(['xhigh:model', 'xhigh:model', 'medium:plan']);
+  });
+
+  it.each([
+    ['low under planned medium', {}, 'low'],
+    ['medium, the planned level', {}, 'medium'],
+    ['xhigh at raiseDecay 0', { raiseDecay: 0 }, 'xhigh'],
+  ] as const)('holds %s until the turn ends', (_name, raw, level) => {
+    const r = raised(raw);
+    expect(r.set({ level }).text).toBe(setText(level, level, 'low', 'xhigh'));
+    expect(levels(r, 1, 6)).toEqual(Array(6).fill(`${level}:model`));
+    expect(decays(r)).toEqual([]);
+    r.prompt();
+    expect(r.step('t2', 0).plan).toMatchObject({ level: 'medium', source: 'plan' });
+  });
+
+  it('holds a lower level set during a raise until the turn ends', () => {
+    const r = raised();
+    r.set({ level: 'xhigh' });
+    r.step('t1', 1);
+    r.set({ level: 'low' });
+    expect(levels(r, 2, 5)).toEqual(Array(4).fill('low:model'));
+    expect(decays(r)).toEqual([]);
+  });
+
+  it('ends a raise whose last request failed before it answered at the next request, with no note owed', () => {
+    const r = raised();
+    r.set({ level: 'xhigh' });
+    r.step('t1', 1);
+    r.ctl.beginStep({ turnId: 't1', index: 2, model: OPUS, effort: 'xhigh', messageCount: 6 });
+    r.ctl.failStep();
+    const next = r.ctl.beginStep({ turnId: 't1', index: 3, model: OPUS, effort: 'xhigh', messageCount: 8 });
+    expect(next).toMatchObject({ send: 'medium', level: 'medium', source: 'plan' });
+    expect(next.rows).toContainEqual({ event: 'decay', turnId: 't1', from: 'xhigh', to: 'medium', requests: 2 });
+    expect(r.note()).toBeUndefined();
+  });
+
+  it('counts a raise restored after a reload afresh in its own turn', () => {
+    const r = raised();
+    r.set({ level: 'xhigh' });
+    const after = rig({ planLevel: 'medium' });
+    after.ctl.restoreSession(r.ctl.sessionState());
+    expect(levels(after, 1, 3)).toEqual(['xhigh:model', 'xhigh:model', 'medium:plan']);
+  });
+
+  it('never ends a failing-test rise', () => {
+    const r = raised();
+    r.tool('Bash', 'FAILED');
+    expect(r.tool('Bash', 'FAILED').context).toBe(escalationLine(2, 'medium', 'high'));
+    expect(levels(r, 1, 5)).toEqual(Array(5).fill('high:escalation'));
+    expect(decays(r)).toEqual([]);
+  });
+
+  it('holds a raise through failing runs as the held line says, then lets failing runs raise the planned level once it decays', () => {
+    const r = raised();
+    r.set({ level: 'xhigh' });
+    r.tool('Bash', 'FAILED');
+    expect(r.tool('Bash', 'FAILED').context).toBe(heldLine(2, 'xhigh', TOOL));
+    expect(levels(r, 1, 3)).toEqual(['xhigh:model', 'xhigh:model', 'medium:plan']);
+    r.tool('Bash', 'FAILED');
+    expect(r.tool('Bash', 'FAILED').context).toBe(escalationLine(2, 'medium', 'high'));
+    expect(levels(r, 4, 4)).toEqual(['high:escalation']);
   });
 });
 
@@ -703,7 +815,7 @@ describe('model gate (R8)', () => {
   it('steers a model no row names from its first turn, on probation, when nothing is configured', () => {
     const r = rig({}, EMPTY_PERSISTED, {});
     r.prompt('x', NOVA);
-    expect(r.step('t1', 0, { model: NOVA }).plan).toMatchObject({ send: 'high', source: 'plan' });
+    expect(r.step('t1', 0, { model: NOVA }).plan).toMatchObject({ send: 'medium', source: 'plan' });
     expect(r.ctl.view().gate).toEqual({ model: NOVA, status: 'probation', active: true });
   });
 
@@ -861,7 +973,7 @@ describe('cache canary (R9)', () => {
   });
 
   it('marks a never-seen model at a failed check, steers it again once the wait is over, and lifts the mark at a clean switch, when nothing is configured', () => {
-    const { r, out } = switched(200, { r: rig({}, EMPTY_PERSISTED, {}), model: NOVA });
+    const { r, out } = switched(200, { r: rig({}, EMPTY_PERSISTED, SHIPPED_PLAN), model: NOVA });
     expect(out.end.persisted?.unsafe).toEqual({ [NOVA]: { at: '1970-01-01T00:17:00.000Z', ratio: 0.04, prevPrompt: 5010, cacheRead: 200, from: 'high', to: 'medium', fails: 1 } });
     expect(r.step('t1', 2, { model: NOVA, effort: 'xhigh' }).plan).toMatchObject({ send: undefined, source: 'off' });
     r.clock.t = 1_020_000 + HOUR;

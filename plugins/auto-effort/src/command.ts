@@ -36,8 +36,11 @@ export function parseCommand(args: string): Command {
 export type View = {
   enabled: boolean;
   pin: { level: string } | null;
-  /** The main chat's own level as it is sent (clamped), set with set_effort and held until this turn ends or set_effort auto. */
-  override: { level: string; reason: string } | null;
+  /**
+   * The main chat's own level as it is sent (clamped), set with set_effort and held until this turn ends or set_effort auto;
+   * `left`: the requests a raise above the planned level still goes out on, null when the level holds the turn.
+   */
+  override: { level: string; reason: string; left: number | null } | null;
   /** False when the last main request carried no level or the model gate keeps its model unsteered. */
   steered: boolean;
   model: string | undefined;
@@ -57,6 +60,7 @@ export function statusText(input: { view: View; settings: Settings; errors: read
   const lines = [`auto-effort ${version} · ${view.enabled ? 'on' : 'off'} (this session)`];
   const held = view.override;
   if (view.pin !== null) lines.push(`level: ${view.pin.level} · pin · you set /effort; /effort auto or /auto-effort on resumes automatic effort`);
+  else if (held !== null && view.enabled && view.steered && held.left !== null) lines.push(`level: ${held.level} · model, a raise for ${held.left} more request${held.left === 1 ? '' : 's'}, then the planned level · ${held.reason}`);
   else if (held !== null && view.enabled && view.steered) lines.push(`level: ${held.level} · model, held until this turn ends or set_effort auto · ${held.reason}`);
   else if (view.turn !== null) lines.push(`level: ${view.turn.level} · ${view.turn.source} · ${view.turn.reason}`);
   else lines.push('level: none yet · the first request of the next turn runs at the planning level');

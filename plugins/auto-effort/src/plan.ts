@@ -14,7 +14,7 @@ export type Plan = {
 
 export function planFor(settings: Settings, compiled: Compiled, text: string): Plan {
   const pattern = compiled.upshift.some((re) => re.test(text));
-  const long = text.length > settings.planUpshiftChars;
+  const long = settings.planUpshiftChars > 0 && text.length > settings.planUpshiftChars;
   const upshift = pattern ? 'pattern' : long ? 'length' : null;
   const wanted: Effort = upshift !== null && rank(settings.planLevel) < rank('xhigh') ? 'xhigh' : settings.planLevel;
   const level = clamp(wanted, settings.floor, settings.ceiling);

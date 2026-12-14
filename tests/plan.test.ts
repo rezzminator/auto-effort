@@ -7,42 +7,60 @@ const plan = (text: string, raw: Record<string, unknown> = {}) => {
   return planFor(settings, compile(settings), text);
 };
 
-// R2: the first request of a turn runs at `planLevel`; `xhigh` when the prompt matches `planUpshiftPatterns` or is longer than `planUpshiftChars`.
+// R2: the first request of a turn runs at `planLevel`; `xhigh` when the prompt matches `planUpshiftPatterns` or is longer than a
+// non-zero `planUpshiftChars`. The rows below run under the earlier defaults, `planLevel` high with the length upshift at 1500.
+const SHIPPED = { planLevel: 'high', planUpshiftChars: 1500 };
+
 describe('planFor', () => {
+  it('plans at medium with default options, a 5,000-character prompt too', () => {
+    expect(plan('rename the helper in utils')).toMatchObject({ level: 'medium', upshift: null, reason: 'planning turn' });
+    expect(plan('x'.repeat(5000))).toMatchObject({ level: 'medium', upshift: null, reason: 'planning turn' });
+  });
+
+  it.each([
+    [{ planUpshiftChars: 0 }, 5000, 'medium', null],
+    [{ planUpshiftChars: 1500 }, 1501, 'xhigh', 'length'],
+    [{ planUpshiftChars: 1500 }, 1500, 'medium', null],
+    [{ planUpshiftChars: 1 }, 2, 'xhigh', 'length'],
+    [{ planUpshiftChars: 1 }, 1, 'medium', null],
+  ] as const)('with %j plans a prompt of %i characters at %s', (raw, chars, level, upshift) => {
+    expect(plan('x'.repeat(chars), raw)).toMatchObject({ level, upshift });
+  });
+
   it('plans an ordinary prompt at the planning level', () => {
-    expect(plan('rename the helper in utils')).toMatchObject({ level: 'high', upshift: null });
-    expect(plan('')).toMatchObject({ level: 'high', upshift: null });
+    expect(plan('rename the helper in utils', SHIPPED)).toMatchObject({ level: 'high', upshift: null });
+    expect(plan('', SHIPPED)).toMatchObject({ level: 'high', upshift: null });
   });
 
   it.each(['think about the cache', 'THINK', 'Please design a retry policy', 'we are thinking of a design', 'rethinking is not a match'])('upshifts %j on a pattern, case-insensitive', (text) => {
     const expected = text.startsWith('rethinking') ? { level: 'high', upshift: null } : { level: 'xhigh', upshift: 'pattern' };
-    expect(plan(text, { planUpshiftPatterns: ['\\bthink', '\\bdesign'] })).toMatchObject(expected);
+    expect(plan(text, { ...SHIPPED, planUpshiftPatterns: ['\\bthink', '\\bdesign'] })).toMatchObject(expected);
   });
 
   it('upshifts a prompt longer than `planUpshiftChars`, not one of exactly that length', () => {
-    expect(plan('x'.repeat(1501))).toMatchObject({ level: 'xhigh', upshift: 'length' });
-    expect(plan('x'.repeat(1500))).toMatchObject({ level: 'high', upshift: null });
-    expect(plan('x'.repeat(30), { planUpshiftChars: 20 })).toMatchObject({ level: 'xhigh', upshift: 'length' });
+    expect(plan('x'.repeat(1501), SHIPPED)).toMatchObject({ level: 'xhigh', upshift: 'length' });
+    expect(plan('x'.repeat(1500), SHIPPED)).toMatchObject({ level: 'high', upshift: null });
+    expect(plan('x'.repeat(30), { ...SHIPPED, planUpshiftChars: 20 })).toMatchObject({ level: 'xhigh', upshift: 'length' });
   });
 
   it('follows custom patterns and clamps to the floor and the ceiling', () => {
-    expect(plan('refactor it', { planUpshiftPatterns: ['refactor'] })).toMatchObject({ level: 'xhigh', upshift: 'pattern' });
-    expect(plan('think hard', { planUpshiftPatterns: ['refactor'] })).toMatchObject({ level: 'high', upshift: null });
-    expect(plan('think hard', { ceiling: 'high' })).toMatchObject({ level: 'high' });
+    expect(plan('refactor it', { ...SHIPPED, planUpshiftPatterns: ['refactor'] })).toMatchObject({ level: 'xhigh', upshift: 'pattern' });
+    expect(plan('think hard', { ...SHIPPED, planUpshiftPatterns: ['refactor'] })).toMatchObject({ level: 'high', upshift: null });
+    expect(plan('think hard', { ...SHIPPED, ceiling: 'high' })).toMatchObject({ level: 'high' });
     expect(plan('plain', { planLevel: 'low', floor: 'medium' })).toMatchObject({ level: 'medium' });
   });
 
   it('says in its reason why the level was chosen', () => {
-    expect(plan('plain').reason).toBe('planning turn');
-    expect(plan('think about it', { planUpshiftPatterns: ['think'] }).reason).toBe('planning: prompt asks for thought');
-    expect(plan('x'.repeat(2000)).reason).toBe('planning: long prompt (2000 chars)');
+    expect(plan('plain', SHIPPED).reason).toBe('planning turn');
+    expect(plan('think about it', { ...SHIPPED, planUpshiftPatterns: ['think'] }).reason).toBe('planning: prompt asks for thought');
+    expect(plan('x'.repeat(2000), SHIPPED).reason).toBe('planning: long prompt (2000 chars)');
   });
 });
 
 
 describe('prompt hints', () => {
   it('hints without moving the default level and excludes casual thought', () => {
-    expect(plan('I think we are thinking about DESIGN')).toMatchObject({ level: 'high', upshift: null, hints: ['design'], hintSources: ['\\bdesign'] });
+    expect(plan('I think we are thinking about DESIGN')).toMatchObject({ level: 'medium', upshift: null, hints: ['design'], hintSources: ['\\bdesign'] });
   });
   it('widens, deduplicates and orders the first three words across patterns', () => {
     expect(plan('Architectural designs DESIGN trade-offs root cause')).toMatchObject({ hints: ['architectural', 'designs', 'design'], hintSources: ['\\bdesign', '\\barchitect', '\\btrade-?offs?\\b', '\\broot[- ]?causes?\\b'] });

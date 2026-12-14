@@ -4,17 +4,17 @@
 import { judgeMiss, judgeStep, type Sample, type Switched, type Usage } from './canary';
 import type { View } from './command';
 import { cleanSwitch, gateOf, Marks, recheckAt, type Gate, type Persisted, type Unsafe } from './gate';
-import { clamp, isEffort, levelsWithin, stepUp, type Effort } from './levels';
+import { clamp, isEffort, levelsWithin, rank, stepUp, type Effort } from './levels';
 import { modelVariant, normalizeModel } from './model';
 import { planFor } from './plan';
 import { compile, type Compiled, type Settings } from './settings';
 import { stateOf, type EffortState } from './state';
-import { canaryNotice, checksAgain, deescalationLine, escalationLine, handBackText, heldLine, levelNote, quote, reminderLine, setText, shortReason } from './text';
+import { canaryNotice, checksAgain, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, quote, reminderLine, setText, shortReason } from './text';
 
 export type Row = Record<string, unknown>;
 /** What decided a turn's level: the planning level, the main chat's own set_effort level, a failing-test rise, the user's /effort. */
 export type Source = 'plan' | 'model' | 'escalation' | 'pin';
-/** The main chat's own level, set with set_effort: it holds until this turn ends or set_effort is called with auto. */
+/** The main chat's own level, set with set_effort: it holds until this turn ends, a raise ends after `raiseDecay` requests, or set_effort is called with auto. */
 export type Override = { level: Effort; reason: string; turnId: string | null };
 
 /** The effort a request carries: a level, a number on models that take one, absent on models without. */
@@ -59,6 +59,10 @@ type Turn = {
   wire: Effort | null;
   /** The level the turn's last note named, so one change is noted once; null when none is owed. */
   noted: Effort | null;
+  /** Requests the main chat's raise above the planned level still goes out on (`raiseDecay`); null when no raise counts down. */
+  raiseLeft: number | null;
+  /** A raise ran its requests since the last request: the next level note says the planned level is back. */
+  decayed: boolean;
 };
 
 type Inflight = {
@@ -256,7 +260,7 @@ export class Controller {
     if (!s.turnReminder || !this.enabled || this.pin !== null || this.toolName === undefined || input.model === undefined) return { rows: [] };
     if (!this.gate(input.model).active) return { rows: [] };
     const plan = planFor(s, this.compiled, input.text);
-    return { reminder: reminderLine({ ...plan, tool: this.toolName, chars: input.text.length, hintLevel: clamp('xhigh', s.floor, s.ceiling) }), rows: [] };
+    return { reminder: reminderLine({ ...plan, tool: this.toolName, chars: input.text.length, hintLevel: clamp('xhigh', s.floor, s.ceiling), raiseDecay: s.raiseDecay, floor: s.floor }), rows: [] };
   }
 
   /** The mode the main chat's effort is in now, its level and why: what the state file carries. */
@@ -354,14 +358,20 @@ export class Controller {
         setEffortCalls: 0,
         wire: null,
         noted: null,
+        raiseLeft: held === null ? null : this.raiseLasts(held.level, plan.level),
+        decayed: false,
       };
       rows.push({ event: 'decision', turnId: input.turnId, model: input.model, level: plan.level, source: 'plan', reason: plan.reason, upshift: plan.upshift, hints: plan.hintSources.length ? plan.hintSources : null, sessionEffort: effort, override: held?.level ?? null });
     }
     const turn = this.turn;
+    // A request that failed before it answered skipped endStep: a raise that ran its requests ends here.
+    this.decay(turn, rows);
     turn.steps += 1;
     const level = clamp(turn.level, s.floor, s.ceiling);
     turn.wire = level;
     turn.noted = null;
+    turn.decayed = false;
+    if (turn.raiseLeft !== null) turn.raiseLeft -= 1;
     const send = level === effort ? undefined : level;
     const prev = this.last;
     const switched = prev !== undefined && prev.model === variant && prev.wire !== level;
@@ -428,7 +438,36 @@ export class Controller {
       if (miss !== undefined) rows.push({ event: 'canary', turnId: inf.turnId, index: inf.index, model: inf.model, from: inf.prev.wire ?? null, to: inf.wire ?? null, ...miss });
     }
     this.last = usage === null ? undefined : { model, wire: inf.wire, usage, endedAt, messages: inf.messages };
+    if (inf.active && this.turn?.id === inf.turnId) this.decay(this.turn, rows);
     return { rows, ...(notice === undefined ? {} : { warning: { event: 'canary-failed', msg: notice, where: 'src/controller.ts#endStep' } as PluginWarning }), ...(persisted === undefined ? {} : { persisted, model }) };
+  }
+
+  /** Requests a level set with set_effort lasts: `raiseDecay` above the turn's planned level, null (the rest of the turn) otherwise or at 0. */
+  private raiseLasts(level: Effort, planned: Effort): number | null {
+    const { raiseDecay, floor, ceiling } = this.settingsNow;
+    return raiseDecay > 0 && rank(clamp(level, floor, ceiling)) > rank(planned) ? raiseDecay : null;
+  }
+
+  /** The requests the main chat's level still goes out on as a raise; before its turn's first request, the count it will start with. */
+  private raiseLeft(held: Override): number | null {
+    const turn = this.turn;
+    if (turn !== null && turn.id === held.turnId) return turn.raiseLeft;
+    return this.raiseLasts(held.level, clamp(this.settingsNow.planLevel, this.settingsNow.floor, this.settingsNow.ceiling));
+  }
+
+  /** A raise that went out on its `raiseDecay` requests ends: the turn runs at its planned level again under the automatic rules. */
+  private decay(turn: Turn, rows: Row[]): void {
+    if (turn.raiseLeft !== 0) return;
+    const { floor, ceiling, raiseDecay } = this.settingsNow;
+    const from = clamp(turn.level, floor, ceiling);
+    this.override = null;
+    turn.level = turn.startLevel;
+    turn.source = 'plan';
+    turn.reason = turn.planReason;
+    turn.beforeRise = null;
+    turn.raiseLeft = null;
+    turn.decayed = true;
+    rows.push({ event: 'decay', turnId: turn.id, from, to: clamp(turn.startLevel, floor, ceiling), requests: raiseDecay });
   }
 
   /** The request failed before it answered: nothing to compare the next one with. */
@@ -439,7 +478,7 @@ export class Controller {
 
   /**
    * The model's set_effort call. A level is the main chat's own: it holds within its turn over the plan and the failing-test
-   * rise until a call with `auto` hands the effort back to them. Off, the user's pin and the model gate outrank it: a level
+   * rise until a call with `auto` hands the effort back to them; one above the turn's planned level lasts `raiseDecay` requests. Off, the user's pin and the model gate outrank it: a level
    * is refused there, while `auto` is always taken.
    */
   setEffort(input: { input: Record<string, unknown>; agent: boolean }): { text: string; rows: Row[] } {
@@ -458,6 +497,9 @@ export class Controller {
     const reason = shortReason(input.input.reason);
     const turn = this.turn;
     const from = turn === null ? null : turn.level;
+    // Before the turn's first request its plan is not known yet: the configured planning level stands in for it.
+    const planned = turn?.startLevel ?? clamp(s.planLevel, s.floor, s.ceiling);
+    const lasts = this.raiseLasts(applied, planned);
     this.override = { level: applied, reason, turnId: this.turn?.id ?? this.turnId ?? null };
     if (turn !== null) {
       turn.level = applied;
@@ -466,8 +508,10 @@ export class Controller {
       turn.setEffortCalls += 1;
       // The model's level stands: a passing test run no longer undoes a rise it chose over.
       turn.beforeRise = null;
+      turn.raiseLeft = lasts;
+      turn.decayed = false;
     }
-    return { text: setText(applied, requested, s.floor, s.ceiling), rows: [{ event: 'set_effort', turnId: turn?.id ?? null, requested, applied, from, reason }] };
+    return { text: setText(applied, requested, s.floor, s.ceiling, lasts === null ? undefined : { requests: lasts, planned }), rows: [{ event: 'set_effort', turnId: turn?.id ?? null, requested, applied, from, reason }] };
   }
 
   /** set_effort with `auto`: the main chat's level is dropped, and the turn runs at its planning level again. */
@@ -478,6 +522,8 @@ export class Controller {
     const turn = this.turn;
     if (turn !== null) {
       turn.setEffortCalls += 1;
+      turn.raiseLeft = null;
+      turn.decayed = false;
       if (held !== null) {
         turn.level = turn.startLevel;
         turn.source = 'plan';
@@ -543,11 +589,14 @@ export class Controller {
     const level = clamp(turn.level, this.settingsNow.floor, this.settingsNow.ceiling);
     if (level === turn.wire) {
       turn.noted = null;
+      turn.decayed = false;
       return undefined;
     }
     if (level === turn.noted) return undefined;
     turn.noted = level;
-    return levelNote(level);
+    const decayed = turn.decayed;
+    turn.decayed = false;
+    return decayed ? decayNote(level, this.toolName ?? 'set_effort') : levelNote(level);
   }
 
   /** A passing test run ends the failing streak; with `lowerOnPass` the turn gets back what it held before the streak's first rise. */
@@ -599,7 +648,7 @@ export class Controller {
     return {
       enabled: this.enabled,
       pin: this.pin,
-      override: this.override === null ? null : { level: clamp(this.override.level, this.settingsNow.floor, this.settingsNow.ceiling), reason: this.override.reason },
+      override: this.override === null ? null : { level: clamp(this.override.level, this.settingsNow.floor, this.settingsNow.ceiling), reason: this.override.reason, left: this.raiseLeft(this.override) },
       steered: this.steered(),
       model,
       gate,

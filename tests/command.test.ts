@@ -38,7 +38,7 @@ describe('statusText', () => {
   it('shows the level and its source, the gate state of the model and the settings in effect', () => {
     const text = view();
     expect(text).toContain('auto-effort 0.1.0 · on');
-    expect(text).toContain('level: high · plan · planning turn');
+    expect(text).toContain('level: medium · plan · planning turn');
     expect(text).toContain('model: claude-opus-5-5 · probation (0 of 5 clean switches)');
     expect(text).toContain('floor=low');
     expect(text).toContain('ceiling=xhigh');
@@ -50,6 +50,18 @@ describe('statusText', () => {
     ctl.beginStep({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'xhigh', messageCount: 2 });
     ctl.setEffort({ input: { level: 'medium', reason: 'mechanical rename' }, agent: false });
     expect(statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' })).toContain('level: medium · model, held until this turn ends or set_effort auto · mechanical rename');
+  });
+
+  it("names a raise above the planned level by the requests it still goes out on", () => {
+    const { settings } = resolveSettings({});
+    const ctl = new Controller(settings, EMPTY_PERSISTED, () => 0);
+    const status = () => statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' });
+    ctl.beginStep({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'xhigh', messageCount: 2 });
+    ctl.endStep(null);
+    ctl.setEffort({ input: { level: 'xhigh', reason: 'root cause' }, agent: false });
+    expect(status()).toContain('level: xhigh · model, a raise for 2 more requests, then the planned level · root cause');
+    ctl.beginStep({ turnId: 't1', index: 1, model: 'claude-opus-5-5', effort: 'medium', messageCount: 3 });
+    expect(status()).toContain('level: xhigh · model, a raise for 1 more request, then the planned level · root cause');
   });
 
   it("says the main chat's own level is kept behind off and behind a pin", () => {
@@ -71,7 +83,7 @@ describe('statusText', () => {
     const { settings } = resolveSettings({});
     const ctl = new Controller(settings, EMPTY_PERSISTED, () => 0);
     ctl.restoreSession({ enabled: true, pin: null, override: { level: 'max', reason: 'deep proof', turnId: 't1' } });
-    expect(statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' })).toContain('level: xhigh · model, held until this turn ends or set_effort auto · deep proof');
+    expect(statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' })).toContain('level: xhigh · model, a raise for 2 more requests, then the planned level · deep proof');
     ctl.beginStep({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: undefined, messageCount: 2 });
     const unsteered = statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' });
     expect(unsteered).not.toContain('· model, held until this turn ends');

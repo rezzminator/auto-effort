@@ -36,7 +36,7 @@
       "type": "string",
       "title": "planLevel: the effort every turn starts at",
       "description": "The effort the first request of every turn runs at, before the model has said what the work needs: low, medium, high, xhigh or max.",
-      "default": "high"
+      "default": "medium"
     },
     "planUpshiftPatterns": {
       "type": "string",
@@ -48,9 +48,16 @@
     "planUpshiftChars": {
       "type": "number",
       "title": "planUpshiftChars: prompt length that starts a turn at xhigh",
-      "description": "A prompt longer than this many characters starts its turn at xhigh instead of planLevel.",
-      "default": 1500,
-      "min": 1
+      "description": "A prompt longer than this many characters starts its turn at xhigh instead of planLevel; 0 turns the length upshift off.",
+      "default": 0,
+      "min": 0
+    },
+    "raiseDecay": {
+      "type": "number",
+      "title": "raiseDecay: requests a raise above the planned level lasts",
+      "description": "A level the model sets with set_effort above the turn's planned level goes out on this many requests, then the turn runs at its planned level again; calling set_effort again restarts the count. 0 holds a raise until the turn ends.",
+      "default": 2,
+      "min": 0
     },
     "turnReminder": {
       "type": "boolean",
@@ -213,13 +220,13 @@
       "type": "string",
       "title": "tripwires: which events raise the effort",
       "description": "The armed tripwires, comma-separated: fail1 (the first failing test run), fail2 (the 2nd failing run in a row, then every even count), red (a sub-task returned red), redispatch (a red result sent back). A disarmed tripwire is counted but raises nothing; empty arms none. An agent's effortControl.tripwires overrides it.",
-      "default": "fail1,fail2,red,redispatch"
+      "default": "fail2,red,redispatch"
     },
     "struggleDecay": {
       "type": "number",
       "title": "struggleDecay: requests without a new tripwire before a raised effort comes home",
-      "description": "A steered agent's open struggle ends once it has made this many requests without a new tripwire: its effort returns to the level it had before, and the red sub-agent returns still open and the failing-test streak are cleared. A later tripwire opens a new struggle. 0 turns it off. An agent's effortControl.struggleDecay overrides it.",
-      "default": 20,
+      "description": "A steered agent's open struggle ends once it has made this many requests without a new tripwire: its effort returns to the level it had before, and the red sub-agent returns still open and the failing-test streak are cleared. A later tripwire opens a new struggle. The same count ends a hold above the agent's home level that effort_grant or effort_up set: the effort returns home and the hold ends. 0 turns it off. An agent's effortControl.struggleDecay overrides it.",
+      "default": 8,
       "min": 0
     },
     "judgeModel": {

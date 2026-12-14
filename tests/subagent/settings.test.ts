@@ -23,9 +23,9 @@ describe('resolveSettings', () => {
       greenWords: ['DONE', 'PASS', 'FIXED'],
       agentDirs: [],
       logPackets: false,
-      tripwires: 'fail1,fail2,red,redispatch',
+      tripwires: 'fail2,red,redispatch',
       parentTag: 'honor',
-      struggleDecay: 20,
+      struggleDecay: 8,
     });
     expect(DEFAULTS.testCommandPatterns).toHaveLength(17);
     expect(DEFAULTS.failurePatterns).toHaveLength(6);
@@ -89,9 +89,9 @@ describe('resolveSettings', () => {
 });
 
 describe('tripwires option', () => {
-  it('tripwires: the default arms all four', () => {
-    expect(DEFAULTS.tripwires).toBe('fail1,fail2,red,redispatch');
-    expect(parseTripwires(DEFAULTS.tripwires)).toEqual({ ok: true, value: ['fail1', 'fail2', 'red', 'redispatch'] });
+  it('tripwires: the default arms fail2, red and redispatch, not fail1', () => {
+    expect(DEFAULTS.tripwires).toBe('fail2,red,redispatch');
+    expect(parseTripwires(DEFAULTS.tripwires)).toEqual({ ok: true, value: ['fail2', 'red', 'redispatch'] });
     expect(resolveSettings({}).errors).toEqual([]);
   });
 
@@ -108,8 +108,8 @@ describe('tripwires option', () => {
 
   it('tripwires: an unknown name is reported and the default applies', () => {
     const { settings, errors } = resolveSettings({ tripwires: 'fail1,boom' });
-    expect(settings.tripwires).toBe('fail1,fail2,red,redispatch');
-    expect(errors).toEqual(['auto-effort: option "tripwires" is "fail1,boom", "boom" is not a tripwire (fail1, fail2, red, redispatch); using the default "fail1,fail2,red,redispatch"']);
+    expect(settings.tripwires).toBe('fail2,red,redispatch');
+    expect(errors).toEqual(['auto-effort: option "tripwires" is "fail1,boom", "boom" is not a tripwire (fail1, fail2, red, redispatch); using the default "fail2,red,redispatch"']);
     expect(resolveSettings({ tripwires: 7 }).errors).toHaveLength(1);
   });
 });
@@ -131,8 +131,8 @@ describe('parentTag option', () => {
 });
 
 describe('struggleDecay option', () => {
-  it('decay: 20 is the default, and a whole number from 0 up is read, as a number or as text', () => {
-    expect(resolveSettings({}).settings.struggleDecay).toBe(20);
+  it('decay: 8 is the default, and a whole number from 0 up is read, as a number or as text', () => {
+    expect(resolveSettings({}).settings.struggleDecay).toBe(8);
     expect(resolveSettings({ struggleDecay: 0 })).toEqual({ settings: { ...DEFAULTS, struggleDecay: 0 }, errors: [] });
     expect(resolveSettings({ struggleDecay: 7 }).settings.struggleDecay).toBe(7);
     expect(resolveSettings({ struggleDecay: '12' }).settings.struggleDecay).toBe(12);
@@ -141,10 +141,10 @@ describe('struggleDecay option', () => {
   it('decay: a bad value is reported by key and value and the default applies', () => {
     for (const raw of [-1, 1.5, 'soon', '', null, true]) {
       const { settings, errors } = resolveSettings({ struggleDecay: raw });
-      expect(settings.struggleDecay, String(raw)).toBe(20);
+      expect(settings.struggleDecay, String(raw)).toBe(8);
       expect(errors, String(raw)).toHaveLength(1);
       expect(errors[0], String(raw)).toContain(`option "struggleDecay" is ${JSON.stringify(raw)}`);
-      expect(errors[0], String(raw)).toContain('using the default 20');
+      expect(errors[0], String(raw)).toContain('using the default 8');
     }
   });
 });
