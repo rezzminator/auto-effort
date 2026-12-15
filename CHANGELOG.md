@@ -2,6 +2,20 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [3.7.0] — 2026-12-15
+
+### Changed
+
+- the forward-compaction plugin is now handoff-compaction: tool and server names follow.
+- Sub-agents: `tripwires` defaults to `fail2,red,redispatch`: one failing test run no longer raises a steered agent, two in a row do. Flip: `tripwires: fail1,fail2,red,redispatch`.
+- Sub-agents: `struggleDecay` defaults to `8` requests, down from `20`. Flip: `struggleDecay: 20`.
+- Sub-agents: a level above an agent's home that `effort_grant` or `effort_up` holds comes home, and the hold ends, once the agent has made `struggleDecay` requests without a new tripwire; a tripwire restarts the count, the agent reads it in its announcement and the decision log gains a `hold-decayed` row. Flip: `struggleDecay: 0` keeps the hold until `effort_auto`.
+- Sub-agents: `effort_grant` reaches every running sub-agent its caller spawned, whether or not the agent's definition turns on `effortControl`; such an agent holds a granted level until the next grant (`auto` returns it to the level it started at), and nothing automatic moves it. A grant naming an unknown, finished or another loop's agent lists the caller's own sub-agents still running, and one to an agent whose latest request went on a model `models` leaves out is refused naming that model.
+- Main chat: `planLevel` defaults to `medium` (was `high`): a turn starts at the working level and the model raises it when thinking starts. Flip: `planLevel: high`.
+- Main chat: `planUpshiftChars` defaults to `0`, which turns the length upshift off: no prompt length moves the planned level, and a value must be a whole number of 0 or more. Flip: `planUpshiftChars: 1500`.
+- Main chat: a raise decays. New option `raiseDecay` (default `2`): a level `set_effort` sets above the turn's planned level goes out on that many requests, then the turn returns to its planned level, the model reads one line saying so and the decision log gains a `decay` row; a call during the hold restarts the count, and a level at or below the planned level still holds until the turn ends; `/auto-effort status` names the requests a raise has left. A failing-test rise is never ended by it. Flip: `raiseDecay: 0`.
+- Main chat: the `set_effort` description, its per-level guide, the turn reminder and the answer to a raise are rewritten for this policy: low for no thinking, medium the working level, high for thinking, xhigh for a decision others build on; the reminder and the answer name how many requests a raise lasts. Flip: `raiseDecay: 0` restores the description's and the answer's holding wording; the guide's new lines have no flip.
+
 ## [3.6.1] — 2026-12-06
 
 ### Fixed

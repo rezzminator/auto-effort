@@ -10,8 +10,9 @@ describe('resolveSettings', () => {
     expect(DEFAULTS).toMatchObject({
       floor: 'low',
       ceiling: 'xhigh',
-      planLevel: 'high',
-      planUpshiftChars: 1500,
+      planLevel: 'medium',
+      planUpshiftChars: 0,
+      raiseDecay: 2,
       turnReminder: true,
       escalateAfterFailures: 2,
       lowerOnPass: true,
@@ -28,16 +29,20 @@ describe('resolveSettings', () => {
   });
 
   it('takes valid values, a number or a boolean given as text included', () => {
-    const { settings, errors } = resolveSettings({ floor: 'low', ceiling: 'max', planLevel: 'medium', planUpshiftChars: '2000', turnReminder: 'false', canaryThreshold: '0.95' });
+    const { settings, errors } = resolveSettings({ floor: 'low', ceiling: 'max', planLevel: 'high', planUpshiftChars: '2000', raiseDecay: '0', turnReminder: 'false', canaryThreshold: '0.95' });
     expect(errors).toEqual([]);
-    expect(settings).toMatchObject({ floor: 'low', ceiling: 'max', planLevel: 'medium', planUpshiftChars: 2000, turnReminder: false, canaryThreshold: 0.95 });
+    expect(settings).toMatchObject({ floor: 'low', ceiling: 'max', planLevel: 'high', planUpshiftChars: 2000, raiseDecay: 0, turnReminder: false, canaryThreshold: 0.95 });
   });
 
   it.each([
     ['floor', 'lowest', 'low'],
     ['ceiling', 7, 'xhigh'],
-    ['planLevel', 'HIGH!', 'high'],
-    ['planUpshiftChars', -1, 1500],
+    ['planLevel', 'HIGH!', 'medium'],
+    ['planUpshiftChars', -1, 0],
+    ['planUpshiftChars', 1.5, 0],
+    ['raiseDecay', -1, 2],
+    ['raiseDecay', 2.5, 2],
+    ['raiseDecay', 'two', 2],
     ['escalateAfterFailures', 0, 2],
     ['escalateAfterFailures', 2.5, 2],
     ['probationSwitches', 'many', 5],
@@ -115,6 +120,7 @@ describe('resolveSettings with environment variables', () => {
     hintPatterns: 'AUTO_EFFORT_HINT_PATTERNS',
     planUpshiftPatterns: 'AUTO_EFFORT_PLAN_UPSHIFT_PATTERNS',
     planUpshiftChars: 'AUTO_EFFORT_PLAN_UPSHIFT_CHARS',
+    raiseDecay: 'AUTO_EFFORT_RAISE_DECAY',
     turnReminder: 'AUTO_EFFORT_TURN_REMINDER',
     escalateAfterFailures: 'AUTO_EFFORT_ESCALATE_AFTER_FAILURES',
     failurePatterns: 'AUTO_EFFORT_FAILURE_PATTERNS',
@@ -142,6 +148,9 @@ describe('resolveSettings with environment variables', () => {
     ['planLevel', 'medium', 'low', 'medium'],
     ['planUpshiftPatterns', '["\\\\bplan"]', ['\\bother'], ['\\bplan']],
     ['planUpshiftChars', ' 2000 ', 100, 2000],
+    ['planUpshiftChars', '0', 100, 0],
+    ['raiseDecay', ' 0 ', 5, 0],
+    ['raiseDecay', '4', 1, 4],
     ['turnReminder', 'FALSE', true, false],
     ['turnReminder', '0', true, false],
     ['userEffortPins', ' True ', false, true],
@@ -173,8 +182,9 @@ describe('resolveSettings with environment variables', () => {
     ['ceiling', 'Max', 'high'],
     ['planUpshiftPatterns', '["(unclosed"]', ['\\bother']],
     ['planUpshiftPatterns', '\\bplan', ['\\bother']],
-    ['planUpshiftChars', '0', 100],
+    ['planUpshiftChars', '-1', 100],
     ['planUpshiftChars', '12x', 100],
+    ['raiseDecay', '1.5', 5],
     ['turnReminder', 'yes', false],
     ['userEffortPins', 'maybe', false],
     ['statusLine', '2', false],

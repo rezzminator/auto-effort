@@ -123,7 +123,8 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
       set: async (ref: { plugin: string; key: string; id?: string }, value: unknown) => (state.set(stateKey(ref), JSON.parse(JSON.stringify(value))), { isSet: true, version: 2 }),
     },
   };
-  const load = (opts: Record<string, unknown>) => (register as Hook)((name: string, a: unknown, b?: unknown) => hooks.push(typeof a === 'function' ? { name, fn: a as Hook } : { name, matcher: a as Record<string, unknown>, fn: b as Hook }), { buttons: false, ...opts });
+  // The suite runs under the planning the plugin shipped before turns planned at medium with no length upshift, unless a test sets its own.
+  const load = (opts: Record<string, unknown>) => (register as Hook)((name: string, a: unknown, b?: unknown) => hooks.push(typeof a === 'function' ? { name, fn: a as Hook } : { name, matcher: a as Record<string, unknown>, fn: b as Hook }), { buttons: false, planLevel: 'high', planUpshiftChars: 1500, ...opts });
   load(options);
   const find = (name: string, matcher?: Record<string, unknown>) => {
     const hook = hooks.find((h) => h.name === name && (matcher === undefined || JSON.stringify(h.matcher) === JSON.stringify(matcher)));
@@ -357,10 +358,10 @@ suite('session start', () => {
     await e.start();
     expect(e.registered).toHaveLength(1);
     expect(e.registered[0]).toMatchObject({ name: 'set_effort', isDeferred: false });
-    expect(e.registered[0].description).toContain('Call it in your first response of a user turn whose work needs another level');
+    expect(e.registered[0].description).toContain('Call it in your first response of a turn whose work needs another level');
     expect(e.registered[0].inputSchema.properties.level.enum).toEqual(['low', 'medium', 'high', 'xhigh', 'auto']);
     expect(e.registered[0].inputSchema.properties.effort.enum).toEqual(['low', 'medium', 'high', 'xhigh', 'auto']);
-    expect(e.registered[0].inputSchema.properties.level.description).toContain('holds until this turn ends or you call it with auto');
+    expect(e.registered[0].inputSchema.properties.level.description).toBe('The reasoning effort from the next request on; auto hands the effort back to the automatic rules.');
     expect(e.registered[0].inputSchema.required ?? []).toEqual([]);
     expect(e.commands).toEqual([expect.objectContaining({ name: 'auto-effort' })]);
   });
@@ -457,6 +458,30 @@ suite('turn.step', () => {
     await e.row();
     await e.row({ uuid: 'row2' });
     expect(e.appended).toEqual([{ message: { type: 'user', content: [{ type: 'text', text: levelNote('medium') }] } }]);
+  });
+
+  it('sends a set_effort raise on raiseDecay requests, then the planned level with one decay row, a reload after the decay keeping it ended', async () => {
+    const opts = { planLevel: 'medium', planUpshiftChars: 0, raiseDecay: 2 };
+    const e = engine(opts);
+    await e.start();
+    await e.prompt();
+    expect(await e.step({ index: 0 })).toMatchObject({ effort: 'medium' });
+    await e.tool({ tool: TOOL, level: 'xhigh', reason: 'root cause' });
+    expect(await e.step({ index: 1 })).toMatchObject({ effort: 'xhigh' });
+    expect(await e.step({ index: 2 })).toMatchObject({ effort: 'xhigh' });
+    e.reload(opts);
+    expect(await e.step({ index: 3, effort: 'xhigh' })).toMatchObject({ effort: 'medium' });
+    await e.tool({ tool: TOOL, level: 'xhigh', reason: 'again' });
+    expect(await e.step({ index: 4, effort: 'medium' })).toMatchObject({ effort: 'xhigh' });
+    await e.tool({ tool: TOOL, level: 'xhigh', reason: 'restart' });
+    expect(await e.step({ index: 5, effort: 'xhigh' })).toMatchObject({ effort: 'xhigh' });
+    expect(await e.step({ index: 6, effort: 'xhigh' })).toMatchObject({ effort: 'xhigh' });
+    expect(await e.step({ index: 7, effort: 'xhigh' })).toMatchObject({ effort: 'medium' });
+    await e.settle();
+    expect(e.logRows().filter((row) => row.event === 'decay').map(({ from, to, requests }) => ({ from, to, requests }))).toEqual([
+      { from: 'xhigh', to: 'medium', requests: 2 },
+      { from: 'xhigh', to: 'medium', requests: 2 },
+    ]);
   });
 
   it.each([
@@ -773,7 +798,7 @@ suite('environment options', () => {
     const e = envEngine({ AUTO_EFFORT_PLAN_LEVEL: 'bogus' }, { planLevel: 'xhigh' });
     await e.start();
     await e.prompt();
-    expect(await e.step({})).toMatchObject({ effort: 'high' });
+    expect(await e.step({})).toMatchObject({ effort: 'medium' });
     expect(e.logs.filter((line) => line.includes('AUTO_EFFORT_PLAN_LEVEL'))).toHaveLength(1);
     expect((await e.command('status')).text).toContain('option errors:\n  auto-effort: option "planLevel" (environment variable AUTO_EFFORT_PLAN_LEVEL) is "bogus"');
   });
@@ -840,7 +865,7 @@ suite('environment options', () => {
       return read(name);
     };
     await e.prompt();
-    expect(seen).toEqual({ calls: 35, inFlight: 0, peak: 35 });
+    expect(seen).toEqual({ calls: 36, inFlight: 0, peak: 36 });
   });
 
   it('answers `set` as a success when the environment cannot be read', async () => {
@@ -879,7 +904,7 @@ suite('environment options', () => {
     const status = (await e.command('status')).text;
     expect(status).toContain('settings (plugin options; environment overrides: AUTO_EFFORT_STATUS_LINE):');
     const reply = (await e.command('set planLevel low')).text;
-    expect(reply).toBe('planLevel is saved as "low", but "high" is in effect: see the option errors in /auto-effort status.');
+    expect(reply).toBe('planLevel is saved as "low", but "medium" is in effect: see the option errors in /auto-effort status.');
   });
 });
 
@@ -1644,12 +1669,12 @@ suite('plugin log adapter', () => {
 
 suite('merged configuration', () => {
   it.each([
-    { name: 'canonical environment', env: { AUTO_EFFORT_PLAN_LEVEL: 'medium' }, snapshot: {}, level: 'medium', diagnostic: undefined },
-    { name: 'plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { planLevel: 'medium' } } } }, level: 'medium', diagnostic: undefined },
-    { name: 'unknown plugin option', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { mystery: true } } } }, level: 'high', diagnostic: 'pluginConfigs["auto-effort@new"].options.mystery -> pluginConfigs["auto-effort@…"].options.mystery: unknown option; not applied' },
-    { name: 'malformed plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: 42 } } }, level: 'high', diagnostic: 'pluginConfigs["auto-effort@new"].options -> pluginConfigs["auto-effort@…"].options: expected an options object; value was not applied' },
-    { name: 'duplicate plugin entries', env: {}, snapshot: { pluginConfigs: { 'auto-effort@a': { options: { planLevel: 'medium' } }, 'auto-effort@z': { options: { planLevel: 'xhigh' } } } }, level: 'medium', diagnostic: 'pluginConfigs["auto-effort@z"].options.planLevel -> pluginConfigs["auto-effort@…"].options.planLevel: displaced by the first sorted entry of auto-effort; consolidate duplicate entries' },
-    { name: 'malformed pluginConfigs', env: {}, snapshot: { pluginConfigs: 42 }, level: 'high', diagnostic: 'pluginConfigs is not an object; pluginConfigs["auto-effort@…"].options could not be inspected' },
+    { name: 'canonical environment', env: { AUTO_EFFORT_PLAN_LEVEL: 'xhigh' }, snapshot: {}, level: 'xhigh', diagnostic: undefined },
+    { name: 'plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { planLevel: 'xhigh' } } } }, level: 'xhigh', diagnostic: undefined },
+    { name: 'unknown plugin option', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { mystery: true } } } }, level: 'medium', diagnostic: 'pluginConfigs["auto-effort@new"].options.mystery -> pluginConfigs["auto-effort@…"].options.mystery: unknown option; not applied' },
+    { name: 'malformed plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: 42 } } }, level: 'medium', diagnostic: 'pluginConfigs["auto-effort@new"].options -> pluginConfigs["auto-effort@…"].options: expected an options object; value was not applied' },
+    { name: 'duplicate plugin entries', env: {}, snapshot: { pluginConfigs: { 'auto-effort@a': { options: { planLevel: 'xhigh' } }, 'auto-effort@z': { options: { planLevel: 'low' } } } }, level: 'xhigh', diagnostic: 'pluginConfigs["auto-effort@z"].options.planLevel -> pluginConfigs["auto-effort@…"].options.planLevel: displaced by the first sorted entry of auto-effort; consolidate duplicate entries' },
+    { name: 'malformed pluginConfigs', env: {}, snapshot: { pluginConfigs: 42 }, level: 'medium', diagnostic: 'pluginConfigs is not an object; pluginConfigs["auto-effort@…"].options could not be inspected' },
   ])('$name is honored or visibly diagnosed', async ({ env, snapshot, level, diagnostic }) => {
     const manifest = JSON.parse(readFileSync(new URL('../plugins/auto-effort/.claude-plugin/plugin.json', import.meta.url), 'utf8'));
     const defaults = Object.fromEntries(Object.entries(manifest.userConfig).map(([key, value]: [string, any]) => [key, value.default]));
@@ -1674,8 +1699,8 @@ suite('merged configuration', () => {
 
 suite('composed scopes', () => {
   it.each([
-    { name: 'original scoped defaults: unittest', command: 'python -m unittest', models: undefined, main: 'high', subagent: 'medium' },
-    { name: 'original scoped defaults: node test', command: 'node --test', models: undefined, main: 'high', subagent: 'medium' },
+    { name: 'original scoped defaults: unittest', command: 'python -m unittest', models: undefined, main: 'medium', subagent: 'medium' },
+    { name: 'original scoped defaults: node test', command: 'node --test', models: undefined, main: 'medium', subagent: 'medium' },
     { name: 'explicit scoped model gates', command: 'python -m unittest', models: ['main:claude-haiku-5-5=deny', 'subagent:claude-haiku-5-5'], main: 'low', subagent: 'medium' },
   ])('$name preserves independent main and sub-agent steering', async ({ command, models, main, subagent }) => {
     const manifest = JSON.parse(readFileSync(new URL('../plugins/auto-effort/.claude-plugin/plugin.json', import.meta.url), 'utf8'));
@@ -1712,8 +1737,8 @@ suite('composed scopes', () => {
     expect(await step('a1')).toBe(subagent);
     // The sub-agent alone recognizes python unittest by default, and its tripwire does not raise the main chat.
     for (let i = 0; i < 2; i++) await dispatch('tool.call', { tool: 'Bash', command, tool_use_id: 'main-test' }, async () => ({ result: {}, text: 'FAIL one', isError: false }));
-    if (models === undefined) expect(await step()).toBe('high');
-    await dispatch('tool.call', { tool: 'Bash', command, tool_use_id: 'sub-test', agentId: 'a1' }, async () => ({ result: {}, text: 'FAIL one', isError: false }));
+    if (models === undefined) expect(await step()).toBe(main);
+    for (let i = 0; i < 2; i++) await dispatch('tool.call', { tool: 'Bash', command, tool_use_id: 'sub-test', agentId: 'a1' }, async () => ({ result: {}, text: 'FAIL one', isError: false }));
     expect(await step('a1', OPUS)).toBe(models === undefined ? 'high' : 'low');
     await dispatch('session.end', {});
   });

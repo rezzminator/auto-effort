@@ -479,17 +479,17 @@ async function registerTool($: EngineInterface, st: State, component: string): P
 }
 
 async function ensureTool($: EngineInterface, st: State): Promise<void> {
-  const { floor, ceiling } = st.ctl.settings;
-  const key = `${floor}|${ceiling}`;
+  const { floor, ceiling, raiseDecay } = st.ctl.settings;
+  const key = `${floor}|${ceiling}|${raiseDecay}`;
   if (key === st.toolKey) return;
   const levels = levelsWithin(floor, ceiling);
   const { tool } = await $.tool.register({
     name: TOOL_NAME,
-    description: toolDescription(floor, ceiling),
+    description: toolDescription(floor, ceiling, raiseDecay),
     inputSchema: {
       type: 'object',
       properties: {
-        level: { type: 'string', enum: [...levels, 'auto'], description: 'The reasoning effort from the next request on; it holds until this turn ends or you call it with auto, which hands the effort back to the automatic rules.' },
+        level: { type: 'string', enum: [...levels, 'auto'], description: 'The reasoning effort from the next request on; auto hands the effort back to the automatic rules.' },
         effort: { type: 'string', enum: [...levels, 'auto'], description: 'The same as level.' },
         reason: { type: 'string', description: 'A few words on why this level fits the work ahead.' },
       },
@@ -690,6 +690,8 @@ async function finishStep($: EngineInterface, st: State, raw: unknown): Promise<
     record($, st, end.rows);
     if (end.warning !== undefined) plog($, st, 'info', end.warning.event, end.warning.msg, end.warning.where);
     publish($, st);
+    // A raise that ran its requests ended in endStep: saved, so a reload does not bring it back; never on the request's path.
+    void saveSession($, st);
     if (end.model !== undefined) await saveMarks($, st, [end.model]);
   } catch (error) {
     st.ctl.failStep();
@@ -770,7 +772,7 @@ import { appendRows as SubAppendRows, sessionLogPath as SubSessionLogPath } from
 import { compile as SubCompile, envName as SubEnvName, resolveSettings as SubResolveSettings, SETTING_KEYS as SubSETTING_KEYS, type Compiled as SubCompiled, type OptionEnv as SubOptionEnv, type Settings as SubSettings } from '../src/subagent/settings';
 import { isRead as SubIsRead, isTestRun as SubIsTestRun, testOutcome as SubTestOutcome } from '../src/subagent/signals';
 import { startOf as SubStartOf } from '../src/subagent/start';
-import { ASK_INVALID as SubASK_INVALID, ASK_NO_GRANT as SubASK_NO_GRANT, ASK_REFUSED as SubASK_REFUSED, askFailedText as SubAskFailedText, askMessage as SubAskMessage, askRelayText as SubAskRelayText, BUTTON_ASK as SubBUTTON_ASK, BUTTON_AUTO as SubBUTTON_AUTO, BUTTON_DOWN as SubBUTTON_DOWN, BUTTON_GRANT as SubBUTTON_GRANT, BUTTON_UP as SubBUTTON_UP, GRANT_INVALID as SubGRANT_INVALID, grantAmbiguousText as SubGrantAmbiguousText, grantMissingText as SubGrantMissingText, grantNotYoursText as SubGrantNotYoursText, MAIN_ASK_REFUSED as SubMAIN_ASK_REFUSED, MAIN_REFUSED as SubMAIN_REFUSED, mainEffortToolOf as SubMainEffortToolOf, REFUSED as SubREFUSED, type Direction as SubDirection } from '../src/subagent/text';
+import { ASK_INVALID as SubASK_INVALID, ASK_NO_GRANT as SubASK_NO_GRANT, ASK_REFUSED as SubASK_REFUSED, askFailedText as SubAskFailedText, askMessage as SubAskMessage, askRelayText as SubAskRelayText, BUTTON_ASK as SubBUTTON_ASK, BUTTON_AUTO as SubBUTTON_AUTO, BUTTON_DOWN as SubBUTTON_DOWN, BUTTON_GRANT as SubBUTTON_GRANT, BUTTON_UP as SubBUTTON_UP, GRANT_INVALID as SubGRANT_INVALID, grantAmbiguousText as SubGrantAmbiguousText, grantUnreadyText as SubGrantUnreadyText, grantMissingText as SubGrantMissingText, grantNotYoursText as SubGrantNotYoursText, MAIN_ASK_REFUSED as SubMAIN_ASK_REFUSED, MAIN_REFUSED as SubMAIN_REFUSED, mainEffortToolOf as SubMainEffortToolOf, REFUSED as SubREFUSED, type Direction as SubDirection } from '../src/subagent/text';
 import { pickGrantee as SubPickGrantee } from '../src/subagent/grant';
 
 // Thin adapter: every decision lives in src/. A failure is logged with its context and
@@ -870,7 +872,10 @@ async function SubAwaitPin(rt: SubRuntime, $: EngineInterface, spawns: SubSpawns
 }
 
 /** A steered agent whose home waits for its first request. */
-type SubAwaiting = { type: string; control: SubControlConfig; brief: string };
+type SubAwaiting = { type: string; control: SubControlConfig; brief: string; manual: boolean };
+
+/** The range and rules of an agent whose definition does not turn on effortControl: every level a grant may set, nothing automatic. */
+const SubMANUAL: SubControlConfig = { floor: 'low', ceiling: 'max', landing: [], judge: false, tripwires: [], struggleDecay: 0 };
 
 type SubRuntime = {
   /** The plugin options as the host gave them; the environment variables are layered over them once, by `settleOptions`. */
@@ -906,7 +911,7 @@ type SubRuntime = {
   awaiting: Map<string, SubAwaiting>;
   /** Each child agent's id → its steered parent's id. */
   childOf: Map<string, string>;
-  /** Each steered (or awaiting) agent's id → its spawner, steered or not: effort_ask goes there, and effort_grant is that spawner's alone. */
+  /** Each running sub-agent's id → its spawner, steered or not: effort_ask goes there, and effort_grant is that spawner's alone. */
   spawnerOf: Map<string, SubSpawner>;
   /** The full tool names `$.tool.register` returned. */
   buttons: Map<string, SubButton>;
@@ -1108,12 +1113,14 @@ async function SubDefinitionOf(rt: SubRuntime, $: EngineInterface, type: string 
   }
 }
 
-// The steered controller of an agent id; the main chat (no id) is never steered here.
+// The steered controller of an agent id, automatic rules and the agent's own buttons on; the main chat (no id) is never
+// steered here, and an agent whose definition does not opt in has a controller only its spawner's grant moves.
 function SubControllerOf(rt: SubRuntime, agentId: string | undefined): SubController | undefined {
-  return agentId === undefined ? undefined : rt.steered.get(agentId);
+  const controller = agentId === undefined ? undefined : rt.steered.get(agentId);
+  return controller?.manual === false ? controller : undefined;
 }
 
-function SubNewController(rt: SubRuntime, id: string, type: string, control: SubControlConfig, home: SubEffort, brief: string): SubController {
+function SubNewController(rt: SubRuntime, id: string, type: string, control: SubControlConfig, home: SubEffort, brief: string, manual: boolean): SubController {
   const controller = new SubController({
     id,
     type,
@@ -1131,6 +1138,7 @@ function SubNewController(rt: SubRuntime, id: string, type: string, control: Sub
     brief,
     marks: rt.marks,
     now: () => Date.now(),
+    manual,
   });
   rt.steered.set(id, controller);
   return controller;
@@ -1208,7 +1216,8 @@ function SubStartOfSpawn(definition: SubDefinition, tagged: SubEffort | undefine
   return SubStartOf({ tagged, own: definition.effort, parentTag: definition.parentTag, range: definition.control });
 }
 
-// A spawn returned an id: log what the tag did, tell a steered parent, and start steering the child.
+// A spawn returned an id: log what the tag did, tell a steered parent, and start steering the child; one whose definition
+// does not opt in gets a controller only its spawner's effort_grant moves.
 function SubAfterSpawn(rt: SubRuntime, $: EngineInterface, agentId: string, type: string, parentId: string | undefined, name: string | undefined, definition: SubDefinition, tagged: SubEffort | undefined, brief: string): void {
   try {
     const opening = SubStartOfSpawn(definition, tagged);
@@ -1218,11 +1227,11 @@ function SubAfterSpawn(rt: SubRuntime, $: EngineInterface, agentId: string, type
       rt.childOf.set(agentId, parent.id);
       SubPerform(rt, $, parent, parent.onSpawn({ childId: agentId, type, name }).actions);
     }
-    if (definition.control) {
-      rt.spawnerOf.set(agentId, { spawner: parentId ?? SubMAIN, name });
-      if (opening.level !== undefined) SubNewController(rt, agentId, type, definition.control, opening.level, brief);
-      else rt.awaiting.set(agentId, { type, control: definition.control, brief });
-    }
+    const manual = definition.control === undefined;
+    const control = definition.control ?? SubMANUAL;
+    rt.spawnerOf.set(agentId, { spawner: parentId ?? SubMAIN, name });
+    if (opening.level !== undefined) SubNewController(rt, agentId, type, control, opening.level, brief, manual);
+    else rt.awaiting.set(agentId, { type, control, brief, manual });
   } catch (error) {
     SubNotice(rt, $, 'error', 'steer-subagent-failed', `auto-effort: steering sub-agent ${agentId} failed: ${SubMessage(error)}; it runs unsteered at its pin`, 'afterSpawn');
   }
@@ -1235,10 +1244,11 @@ function SubAdoptFirst(rt: SubRuntime, $: EngineInterface, agentId: string, requ
   rt.awaiting.delete(agentId);
   if (!SubIsLevel(requested)) {
     SubRecord(rt, $, agentId, waiting.type, { event: 'not-steered', requested: requested ?? null });
-    SubNotice(rt, $, 'error', 'not-a-level', `auto-effort: sub-agent ${agentId} (${waiting.type}) starts at ${String(requested)}, not a level; it is not steered`, 'adoptFirst');
+    // Only an agent whose definition asked for steering misses it; one that did not runs at its pin as it always did.
+    if (!waiting.manual) SubNotice(rt, $, 'error', 'not-a-level', `auto-effort: sub-agent ${agentId} (${waiting.type}) starts at ${String(requested)}, not a level; it is not steered`, 'adoptFirst');
     return undefined;
   }
-  return SubNewController(rt, agentId, waiting.type, waiting.control, requested, waiting.brief);
+  return SubNewController(rt, agentId, waiting.type, waiting.control, requested, waiting.brief, waiting.manual);
 }
 
 // A steered agent's answered request goes to the cache check; a failure's mark is saved for every chat.
@@ -1359,7 +1369,8 @@ async function SubAnswerAsk(rt: SubRuntime, $: EngineInterface, agentId: string 
   return { result: relayed ? SubAskRelayText(controller.level, text) : out.text };
 }
 
-// effort_grant: only an agent's spawner sets its level; anyone else, or a name no running steered agent answers to, changes nothing.
+// effort_grant: only an agent's spawner sets its level, whether or not its definition opts in to effortControl; anyone else,
+// or a name no running sub-agent answers to, changes nothing.
 function SubAnswerGrant(rt: SubRuntime, $: EngineInterface, agentId: string | undefined, input: SubFields): { result: string } {
   const caller = agentId ?? SubMAIN;
   const { agent, level } = input;
@@ -1371,8 +1382,11 @@ function SubAnswerGrant(rt: SubRuntime, $: EngineInterface, agentId: string | un
   const pick = SubPickGrantee(caller, agent.trim(), steered);
   if (pick.kind !== 'ok') {
     SubRecord(rt, $, caller, 'grant', { event: 'grant-refused', target: agent.trim(), level, why: pick.kind });
-    if (pick.kind === 'not-yours') return { result: SubGrantNotYoursText(agent.trim()) };
+    if (pick.kind === 'not-yours') return { result: SubGrantNotYoursText(agent.trim(), pick.own) };
     if (pick.kind === 'ambiguous') return { result: SubGrantAmbiguousText(agent.trim(), pick.ids) };
+    // A child of the caller still running with no controller yet: its requests so far carried no level to change.
+    const unready = [...rt.spawnerOf].find(([id, spawn]) => spawn.spawner === caller && !rt.steered.has(id) && (id === agent.trim() || spawn.name === agent.trim()));
+    if (unready !== undefined) return { result: SubGrantUnreadyText(unready[0]) };
     return { result: SubGrantMissingText(agent.trim(), pick.own) };
   }
   const controller = rt.steered.get(pick.id)!;
@@ -1438,6 +1452,7 @@ async function readMergedOptions($: EngineInterface, scope: Scope, registered: R
     'AUTO_EFFORT_HINT_PATTERNS': attemptEnv($.env.get('AUTO_EFFORT_HINT_PATTERNS')),
     'AUTO_EFFORT_PLAN_UPSHIFT_PATTERNS': attemptEnv($.env.get('AUTO_EFFORT_PLAN_UPSHIFT_PATTERNS')),
     'AUTO_EFFORT_PLAN_UPSHIFT_CHARS': attemptEnv($.env.get('AUTO_EFFORT_PLAN_UPSHIFT_CHARS')),
+    'AUTO_EFFORT_RAISE_DECAY': attemptEnv($.env.get('AUTO_EFFORT_RAISE_DECAY')),
     'AUTO_EFFORT_TURN_REMINDER': attemptEnv($.env.get('AUTO_EFFORT_TURN_REMINDER')),
     'AUTO_EFFORT_ESCALATE_AFTER_FAILURES': attemptEnv($.env.get('AUTO_EFFORT_ESCALATE_AFTER_FAILURES')),
     'AUTO_EFFORT_LOWER_ON_PASS': attemptEnv($.env.get('AUTO_EFFORT_LOWER_ON_PASS')),
@@ -1573,13 +1588,13 @@ on('turn.step', async function* ($, e, next) {if (e.agentId !== undefined) {
       await SubStart(rt, $);
       const pin = await SubAwaitPin(rt, $, spawns, agentId, next.signal);
       controller = rt.steered.get(agentId) ?? SubAdoptFirst(rt, $, agentId, e.effort);
-      if (controller) {
-        const out = controller.onRequest(e.model, e.effort, e.messageCount);
-        SubPerform(rt, $, controller, out.actions);
-        send = out.send ?? e.effort;
-      } else {
+      const out = controller?.onRequest(e.model, e.effort, e.messageCount);
+      if (controller && out) SubPerform(rt, $, controller, out.actions);
+      if (controller && !controller.manual) send = out!.send ?? e.effort;
+      else {
+        // An agent with no steering of its own keeps its pin on every request its controller leaves untouched.
         const step = SubStepEffort(pin, e.effort);
-        send = step.send;
+        send = out?.send ?? step.send;
         if (step.pin !== undefined) await SubWritePin($, agentId, { level: step.pin });
       }
     } catch (error) {
@@ -1659,12 +1674,13 @@ if (e.agentId !== undefined || rt.buttons.has(e.tool)) {
         return { result: `Nothing changed: ${SubMessage(error)}` };
       }
     }
-    const controller = SubControllerOf(rt, e.agentId);
+    // An agent with no steering of its own is never observed; it only reads its parent's grant.
+    const controller = e.agentId === undefined ? undefined : rt.steered.get(e.agentId);
     if (!controller) return next(e);
     const result = await next(e);
     if (result.deny !== undefined) return result;
     try {
-      SubObserve(rt, $, controller, e as unknown as SubFields & { tool: string }, result);
+      if (!controller.manual) SubObserve(rt, $, controller, e as unknown as SubFields & { tool: string }, result);
       const line = controller.takeAnnouncement();
       if (line !== undefined) return { ...result, context: [...(result.context ?? []), line] };
     } catch (error) {

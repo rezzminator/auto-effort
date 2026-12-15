@@ -643,14 +643,25 @@ describe('the hold: no automatic rule moves a pressed level', () => {
     expect(rows(out, 'judge-failed')).toEqual([expect.objectContaining({ reason: 'aborted', from: 'high', to: 'high', held: true })]);
   });
 
-  it('hold: decay ends the struggle but leaves the level', () => {
+  it('hold: decay ends the struggle and brings a hold above home down with it', () => {
     const c = make({ judge: false, struggleDecay: 3 });
     c.onTestRun(FAIL);
     c.onButton('up');
     const out = [c.onRequest(MODEL, 'low'), c.onRequest(MODEL, 'low'), c.onRequest(MODEL, 'low')];
-    expect(out.flatMap((o) => rows(o, 'resolved'))).toEqual([{ event: 'resolved', from: 'xhigh', to: 'xhigh', requests: 3, why: 'decay', held: true }]);
+    expect(out.flatMap((o) => rows(o, 'hold-decayed'))).toEqual([{ event: 'hold-decayed', from: 'xhigh', to: 'medium', requests: 3 }]);
+    expect(out.flatMap((o) => rows(o, 'resolved'))).toEqual([{ event: 'resolved', from: 'medium', to: 'medium', requests: 3, why: 'decay' }]);
     expect(c.struggleOpen).toBe(false);
-    expect(c.onRequest(MODEL, 'low').send).toBe('xhigh');
+    expect(c.onRequest(MODEL, 'low').send).toBe('medium');
+  });
+
+  it('hold: decay ends a struggle but leaves a hold at home or below', () => {
+    const c = make({ judge: false, struggleDecay: 3, home: 'high' });
+    c.onTestRun(FAIL);
+    c.onButton('down');
+    const out = [c.onRequest(MODEL, 'low'), c.onRequest(MODEL, 'low'), c.onRequest(MODEL, 'low')];
+    expect(out.flatMap((o) => rows(o, 'hold-decayed'))).toEqual([]);
+    expect(out.flatMap((o) => rows(o, 'resolved'))).toEqual([{ event: 'resolved', from: 'high', to: 'high', requests: 3, why: 'decay', held: true }]);
+    expect(c.onRequest(MODEL, 'low').send).toBe('high');
   });
 
   it('hold: resolution ends the struggle but leaves the level, and announces nothing', () => {
@@ -912,7 +923,7 @@ describe('judge-busy', () => {
 
 describe('struggle decay', () => {
   const MODEL = 'claude-opus-5-5';
-  const quiet = (c: Controller, n: number): Outcome[] => Array.from({ length: n }, () => c.onRequest(MODEL, 'low'));
+  const quiet = (c: Controller, n: number) => Array.from({ length: n }, () => c.onRequest(MODEL, 'low'));
 
   it('decay: a struggle with no tripwire for struggleDecay requests resolves to its pre level', () => {
     const c = make({ judge: false, struggleDecay: 20 });
@@ -1010,6 +1021,57 @@ describe('struggle decay', () => {
     expect(c.struggleOpen).toBe(false);
     expect(rows(c.onJudgeAnswer(call!.epoch, '90 - stuck', 1, USAGE), 'judge-stale')).toHaveLength(1);
     expect(c.level).toBe('medium');
+  });
+
+  it('hold decay: a grant above home sends struggleDecay requests at the level, the next at home, announced once', () => {
+    const c = make({ judge: false, struggleDecay: 8 });
+    c.onGrant('high', 'main');
+    c.takeAnnouncement();
+    const sent = quiet(c, 8).map((o) => o.send);
+    expect(sent).toEqual(Array(8).fill('high'));
+    expect(c.onRequest(MODEL, 'low').send).toBe('medium');
+    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now medium — no new trouble for 8 requests, your raised effort is back to medium; effort_up raises it again.');
+    expect(c.takeAnnouncement()).toBeUndefined();
+    expect(c.held).toBe(false);
+    expect(c.onRequest(MODEL, 'low').send).toBe('medium');
+  });
+
+  it('hold decay: the row names the levels and the count; a tripwire on request 5 restarts it', () => {
+    const c = make({ judge: false, struggleDecay: 8 });
+    c.onGrant('high', 'main');
+    quiet(c, 4);
+    c.onTestRun(FAIL);
+    c.onTestRun(FAIL);
+    const all = quiet(c, 8);
+    expect(all.map((o) => o.send)).toEqual(Array(8).fill('high'));
+    expect(all.flatMap((o) => rows(o, 'hold-decayed'))).toEqual([{ event: 'hold-decayed', from: 'high', to: 'medium', requests: 8 }]);
+    expect(c.onRequest(MODEL, 'low').send).toBe('medium');
+  });
+
+  it('hold decay: effort_up holds decay the same way', () => {
+    const c = make({ judge: false, struggleDecay: 2 });
+    c.onButton('up');
+    expect(quiet(c, 2).map((o) => o.send)).toEqual(['high', 'high']);
+    expect(c.onRequest(MODEL, 'low').send).toBe('medium');
+  });
+
+  it('hold decay: struggleDecay 0 keeps the hold until effort_auto', () => {
+    const c = make({ judge: false, struggleDecay: 0 });
+    c.onGrant('high', 'main');
+    expect(new Set(quiet(c, 100).map((o) => o.send))).toEqual(new Set(['high']));
+    c.onAuto();
+    expect(c.onRequest(MODEL, 'low').send).toBe('medium');
+  });
+
+  it('hold decay: a hold below home, a grant of auto and effort_down never decay', () => {
+    const below = make({ judge: false, struggleDecay: 2, home: 'high' });
+    below.onButton('down');
+    expect(quiet(below, 5).map((o) => o.send)).toEqual(Array(5).fill('medium'));
+    expect(rows(below.onRequest(MODEL, 'low'), 'hold-decayed')).toEqual([]);
+    const auto = make({ judge: false, struggleDecay: 2 });
+    auto.onGrant('high', 'main');
+    auto.onGrant('auto', 'main');
+    expect(quiet(auto, 5).flatMap((o) => rows(o, 'hold-decayed'))).toEqual([]);
   });
 
   it('decay: a request on a gated model is not counted', () => {

@@ -1,6 +1,6 @@
 # auto-effort
 
-A Claude Code function-hooks plugin: automatic reasoning effort for the main chat and the sub-agents it launches. Each main-chat turn starts at a planned level, the model raises or lowers it with the `set_effort` tool, failing tests raise it, and a cache check switches a model off when changing effort breaks its prompt cache. A tag at the start of an Agent prompt sets that sub-agent's effort; an agent whose definition carries `effortControl` is raised at each tripwire, brought home once the trouble resolves, and moves its own effort with `effort_up`, `effort_down` and `effort_auto`, or asks the loop that spawned it with `effort_ask`, which sets it with `effort_grant`. `README.md` is the behavioural spec.
+A Claude Code function-hooks plugin: automatic reasoning effort for the main chat and the sub-agents it launches. Each main-chat turn starts at a planned level, the model raises or lowers it with the `set_effort` tool, failing tests raise it, and a cache check switches a model off when changing effort breaks its prompt cache. A tag at the start of an Agent prompt sets that sub-agent's effort, and the loop that spawned a running sub-agent sets it with `effort_grant`, on a model the sub-agent `models` setting steers and through the cache check like every change. `effortControl` in an agent's definition turns on only the automatic part: the agent is raised at each tripwire, brought home once the trouble resolves, moves its own effort with `effort_up`, `effort_down` and `effort_auto`, and asks its spawner for a grant with `effort_ask`. `README.md` is the behavioural spec.
 
 ## Layout
 
@@ -31,7 +31,7 @@ A live check loads the checkout with `--plugin-dir plugins/auto-effort` and `CLA
 ## Rules
 
 - An error never holds a request or a spawn: log it with context (`auto-effort: {what} failed: {why}; {what happens instead}`) and let it through at the effort it already had.
-- The main loop follows the main-chat rules, a sub-agent only the tag and `effortControl` rules and the cache check; neither scope's request reaches the other's controller, and the two share only the cache marks (`Marks` in `plugins/auto-effort/src/gate.ts`).
+- The main loop follows the main-chat rules, a sub-agent only the tag, its spawner's `effort_grant`, the `effortControl` rules and the cache check; neither scope's request reaches the other's controller, and the two share only the cache marks (`Marks` in `plugins/auto-effort/src/gate.ts`).
 - A malformed tag refuses the spawn with a message naming the valid levels; it is never silently dropped.
 - The state file (`~/.local/state/auto-effort/state.json` by default) is a published interface: `version` 3 with `mode`, `level`, `reason`, `keeper`, `updatedAt`, a failing-test raise's reason `{N} failing test runs`, the keeper's last argument `auto-effort-keeper`; a change to any of them bumps `STATE_VERSION`.
 - `~/.local/state/effort-live-control/` is never moved, rewritten or deleted; a state-file destination inside it or `~/.local/state/auto-effort-control/` is refused.

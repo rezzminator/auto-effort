@@ -18,6 +18,7 @@ export type Settings = {
   planUpshiftPatterns: string[];
   hintPatterns: string[];
   planUpshiftChars: number;
+  raiseDecay: number;
   turnReminder: boolean;
   escalateAfterFailures: number;
   lowerOnPass: boolean;
@@ -37,10 +38,11 @@ export type Settings = {
 export const DEFAULTS: Settings = {
   floor: 'low',
   ceiling: 'xhigh',
-  planLevel: 'high',
+  planLevel: 'medium',
   planUpshiftPatterns: [],
   hintPatterns: ['\\bdesign', '\\barchitect', '\\btrade-?offs?\\b', '\\broot[- ]?causes?\\b', '\\bspec(s|ced|ification)?\\b', '\\bthink (hard|harder|deeply|carefully|it through)\\b', '\\bultrathink\\b'],
-  planUpshiftChars: 1500,
+  planUpshiftChars: 0,
+  raiseDecay: 2,
   turnReminder: true,
   escalateAfterFailures: 2,
   lowerOnPass: true,
@@ -104,6 +106,11 @@ const parseInt1 = (raw: unknown): Parsed<number> => {
   return Number.isInteger(n) && n >= 1 ? good(n) : bad('not a whole number of at least 1');
 };
 
+const parseInt0 = (raw: unknown): Parsed<number> => {
+  const n = toNumber(raw);
+  return Number.isInteger(n) && n >= 0 ? good(n) : bad('not a whole number of 0 or more');
+};
+
 const parseRatio = (raw: unknown): Parsed<number> => {
   const n = toNumber(raw);
   return Number.isFinite(n) && n > 0 && n <= 1 ? good(n) : bad('not a number above 0 and at most 1');
@@ -150,7 +157,8 @@ const PARSERS: { [K in keyof Settings]: (raw: unknown) => Parsed<Settings[K] | '
   planLevel: parseLevel,
   planUpshiftPatterns: listOf(regexItem),
   hintPatterns: listOf(regexItem),
-  planUpshiftChars: parseInt1,
+  planUpshiftChars: parseInt0,
+  raiseDecay: parseInt0,
   turnReminder: parseBool,
   escalateAfterFailures: parseInt1,
   lowerOnPass: parseBool,

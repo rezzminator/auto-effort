@@ -3,15 +3,18 @@
 import { LEVELS, rank, type Effort } from './levels';
 
 const GUIDE: Record<Effort, string> = {
-  low: 'lookups, status reports, formatting, one-line edits',
-  medium: 'edits whose every line the plan already fixes (a rename, a move, a known fix), running and reading tests',
-  high: 'debugging a known symptom, writing non-trivial code from scratch, explaining unfamiliar code',
-  xhigh: 'a decision others will build on (architecture, design trade-offs, a spec, a review verdict), or a root cause one attempt did not find',
+  low: 'no thinking: waiting, running named commands, relaying output, lookups, formatting',
+  medium: 'the working level: reading, edits a plan fixes, running and reading tests, reports',
+  high: 'thinking: debugging a known symptom, non-trivial code from scratch, explaining unfamiliar code',
+  xhigh: 'a decision others build on (architecture, a spec, a review verdict), or a root cause one attempt did not find',
   max: 'what xhigh already failed to settle',
 };
 
-/** The tool's description for the levels the clamp lets through: the floor's line also covers the lighter work, the ceiling's the heavier. */
-export function toolDescription(floor: Effort, ceiling: Effort): string {
+/**
+ * The tool's description for the levels the clamp lets through: the floor's line also covers the lighter work, the ceiling's the heavier.
+ * `raiseDecay`: the requests a raise lasts, 0 when every level holds until the turn ends.
+ */
+export function toolDescription(floor: Effort, ceiling: Effort, raiseDecay: number): string {
   const lines = [...LEVELS]
     .reverse()
     .filter((level) => rank(level) >= rank(floor) && rank(level) <= rank(ceiling))
@@ -22,27 +25,43 @@ export function toolDescription(floor: Effort, ceiling: Effort): string {
       return `- ${level}: ${text}.`;
     });
   return [
-    'set_effort: set your reasoning effort for the requests after this call. A level you set holds until this turn ends, over the automatic rules; the next turn starts at its planned level again.',
+    raiseDecay > 0
+      ? `set_effort: set your reasoning effort from your next request, over the automatic rules. A level above the turn's planned level lasts ${requests(raiseDecay)}, then the planned level returns; calling again keeps it. Any other level holds until this turn ends.`
+      : 'set_effort: set your reasoning effort for the requests after this call. A level you set holds until this turn ends, over the automatic rules; the next turn starts at its planned level again.',
     'auto hands the effort back to the automatic rules for the rest of this turn: its planned level, and failing test runs raise it.',
     'Main chat only: a sub-agent never calls it.',
-    'Call it in your first response of a user turn whose work needs another level than the one in effect, alongside your first tool calls; a reply with no tool work calls it only to raise the level, then answers after its result.',
+    'Call it in your first response of a turn whose work needs another level, alongside your first tool calls; a reply with no tool work calls it only to raise, then answers after its result.',
     ...lines,
-    'Raise it the moment the work turns harder than planned: a test fails for a reason you cannot name, or a fix you were sure of did not hold. Lower it once only mechanical steps remain.',
+    `Raise it the moment thinking starts: a test fails for a reason you cannot name, or a fix you were sure of did not hold.${rank(floor) === 0 ? ' Drop to low for mechanical stretches.' : ''}`,
   ].join('\n');
 }
 
-/** The one line added to each prompt while the automatic rules hold: the level the turn starts at, and the tool. */
-export function reminderLine({ level, tool, upshift, chars, hints, hintLevel }: { level: Effort; tool: string; upshift: 'length' | 'pattern' | null; chars: number; hints: string[]; hintLevel: Effort }): string {
+/**
+ * The one line added to each prompt while the automatic rules hold: the level the turn starts at, and the tool. `raiseDecay`:
+ * the requests a raise lasts, 0 when every level holds until the turn ends; `floor`: the lowest level the clamp lets through.
+ */
+export function reminderLine({ level, tool, upshift, chars, hints, hintLevel, raiseDecay, floor }: { level: Effort; tool: string; upshift: 'length' | 'pattern' | null; chars: number; hints: string[]; hintLevel: Effort; raiseDecay: number; floor: Effort }): string {
   const why = upshift === 'length' ? ` because the prompt is long (${chars} characters)` : upshift === 'pattern' ? ' because the prompt matches planUpshiftPatterns' : '';
   const words = hints.map((word) => JSON.stringify(word));
   const named = words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`;
   const hint = hints.length ? ` This prompt names ${named}: the ${tool} guide places that kind of work at ${hintLevel}; whether this turn is that work is your call.` : '';
-  return `Your reasoning effort starts this turn at ${level}${why}, and this first response runs at ${level}. Call ${tool} only when the work ahead needs another level; a level you set lasts until this turn ends, and with no call the turn stays at ${level}.${hint}`;
+  if (raiseDecay === 0) return `Your reasoning effort starts this turn at ${level}${why}, and this first response runs at ${level}. Call ${tool} only when the work ahead needs another level; a level you set lasts until this turn ends, and with no call the turn stays at ${level}.${hint}`;
+  const low = rank(floor) === 0 && rank(level) > 0 ? ' Mechanical stretches: set low yourself.' : '';
+  return `Your reasoning effort starts this turn at ${level}${why}, this response included. Call ${tool} for another level: a raise lasts ${requests(raiseDecay)}, then ${level} returns; a lower one lasts the turn.${low}${hint}`;
 }
 
-/** The answer to a level set with set_effort, with why a clamped level differs from the one asked. */
-export function setText(applied: Effort, requested: Effort, floor: Effort, ceiling: Effort): string {
+/** `n` requests, singular at 1. */
+function requests(n: number): string {
+  return `${n} request${n === 1 ? '' : 's'}`;
+}
+
+/**
+ * The answer to a level set with set_effort, with why a clamped level differs from the one asked. `raise`: the requests a level
+ * above the turn's planned level lasts and that planned level; absent when the level holds until the turn ends.
+ */
+export function setText(applied: Effort, requested: Effort, floor: Effort, ceiling: Effort, raise?: { requests: number; planned: Effort }): string {
   const clamped = applied === requested ? '' : ` (${requested} is ${rank(requested) < rank(floor) ? `below the floor ${floor}` : `above the ceiling ${ceiling}`})`;
+  if (raise !== undefined) return `Effort set to ${applied} from your next request${clamped}; it lasts ${requests(raise.requests)}, then the planned ${raise.planned} returns. Call set_effort again to keep it.`;
   return `Effort set to ${applied} from your next request${clamped}; it holds until this turn ends, or until you call set_effort with auto.`;
 }
 
@@ -78,6 +97,11 @@ const REASON_MAX = 60;
 /** The row that carries a level changed inside a turn to the next request (`Controller.takeLevelNote`). */
 export function levelNote(level: Effort): string {
   return `auto-effort: effort is ${level} from this request on.`;
+}
+
+/** The level note when a raise ran its requests (`raiseDecay`) and the turn's planned level is back. */
+export function decayNote(level: Effort, tool: string): string {
+  return `auto-effort: your raise ran its requests; effort is back to ${level} from this request on. Call ${tool} to raise it again.`;
 }
 
 export function clip(text: string, max = REASON_MAX): string {

@@ -1,32 +1,40 @@
 import { describe, expect, it } from 'vitest';
-import { deescalationLine, escalationLine, handBackText, heldLine, reminderLine, setText, shortReason, toolDescription } from '../plugins/auto-effort/src/text.ts';
+import { decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, reminderLine, setText, shortReason, toolDescription } from '../plugins/auto-effort/src/text.ts';
 
 // R3: the description is the model's only guide; it lists the levels the clamp lets through.
+// The description is the model's only guide; it lists the levels the clamp lets through.
+// At default options (floor low, ceiling xhigh, raiseDecay 2) it is no longer than the 1246 characters it held before the decay.
+const DEFAULT_DESCRIPTION = [
+  "set_effort: set your reasoning effort from your next request, over the automatic rules. A level above the turn's planned level lasts 2 requests, then the planned level returns; calling again keeps it. Any other level holds until this turn ends.",
+  'auto hands the effort back to the automatic rules for the rest of this turn: its planned level, and failing test runs raise it.',
+  'Main chat only: a sub-agent never calls it.',
+  'Call it in your first response of a turn whose work needs another level, alongside your first tool calls; a reply with no tool work calls it only to raise, then answers after its result.',
+  '- xhigh: a decision others build on (architecture, a spec, a review verdict), or a root cause one attempt did not find; and anything heavier, which this setup caps at xhigh.',
+  '- high: thinking: debugging a known symptom, non-trivial code from scratch, explaining unfamiliar code.',
+  '- medium: the working level: reading, edits a plan fixes, running and reading tests, reports.',
+  '- low: no thinking: waiting, running named commands, relaying output, lookups, formatting.',
+  'Raise it the moment thinking starts: a test fails for a reason you cannot name, or a fix you were sure of did not hold. Drop to low for mechanical stretches.',
+].join('\n');
+
 describe('toolDescription', () => {
-  it('guides the model across the default range and mentions no level below the floor', () => {
-    const text = toolDescription('medium', 'xhigh');
-    expect(text).toContain('Call it in your first response of a user turn whose work needs another level than the one in effect, alongside your first tool calls; a reply with no tool work calls it only to raise the level, then answers after its result.');
-    for (const level of ['xhigh:', 'high:', 'medium:']) expect(text).toContain(`- ${level}`);
-    expect(text).not.toContain('- low:');
-    expect(text).not.toContain('- max:');
+  it('places the work at each level and says a raise lasts raiseDecay requests, at default options within the old length', () => {
+    expect(toolDescription('low', 'xhigh', 2)).toBe(DEFAULT_DESCRIPTION);
+    expect(DEFAULT_DESCRIPTION.length).toBeLessThanOrEqual(1246);
+    expect(toolDescription('low', 'xhigh', 5).split('\n')[0]).toBe("set_effort: set your reasoning effort from your next request, over the automatic rules. A level above the turn's planned level lasts 5 requests, then the planned level returns; calling again keeps it. Any other level holds until this turn ends.");
   });
 
-  // Pilot (first round): a sub-agent saw the always-loaded schema and called the tool; the plugin refused it.
-  it('tells a sub-agent, which sees the same schema, not to call it', () => {
-    expect(toolDescription('medium', 'xhigh')).toContain('Main chat only: a sub-agent never calls it.');
+  it('says every level holds until the turn ends at raiseDecay 0', () => {
+    expect(toolDescription('low', 'xhigh', 0).split('\n')[0]).toBe('set_effort: set your reasoning effort for the requests after this call. A level you set holds until this turn ends, over the automatic rules; the next turn starts at its planned level again.');
   });
 
-  // The main chat's own level wins over the automatic rules until it hands it back.
-  it('says a level holds until the turn ends over automatic rules, and auto hands it back', () => {
-    const text = toolDescription('medium', 'xhigh');
-    expect(text.split('\n')[0]).toBe('set_effort: set your reasoning effort for the requests after this call. A level you set holds until this turn ends, over the automatic rules; the next turn starts at its planned level again.');
-    expect(text).toContain('auto hands the effort back to the automatic rules for the rest of this turn: its planned level, and failing test runs raise it.');
-  });
-
-  it('follows the floor and the ceiling', () => {
-    expect(toolDescription('low', 'xhigh')).toContain('- low:');
-    expect(toolDescription('medium', 'high')).not.toContain('- xhigh:');
-    expect(toolDescription('medium', 'max')).toContain('- max:');
+  it('folds the levels the floor and the ceiling cut into their neighbours, and names low only when the floor lets it through', () => {
+    const text = toolDescription('medium', 'high', 2).split('\n');
+    expect(text.slice(4)).toEqual([
+      '- high: thinking: debugging a known symptom, non-trivial code from scratch, explaining unfamiliar code; and anything heavier, which this setup caps at high.',
+      '- medium: the working level: reading, edits a plan fixes, running and reading tests, reports; and anything lighter (no thinking: waiting, running named commands, relaying output, lookups, formatting).',
+      'Raise it the moment thinking starts: a test fails for a reason you cannot name, or a fix you were sure of did not hold.',
+    ]);
+    expect(toolDescription('medium', 'max', 2).split('\n')[4]).toBe('- max: what xhigh already failed to settle.');
   });
 });
 
@@ -37,12 +45,27 @@ describe('reminderLine', () => {
         const why = upshift === 'length' ? ' because the prompt is long (1600 characters)' : upshift === 'pattern' ? ' because the prompt matches planUpshiftPatterns' : '';
         const words = hints.length === 1 ? '"design"' : hints.length === 2 ? '"design" and "architecture"' : '"design", "architecture" and "spec"';
         const hint = hints.length ? ` This prompt names ${words}: the set_effort guide places that kind of work at xhigh; whether this turn is that work is your call.` : '';
-        const line = reminderLine({ level: 'high', tool: 'set_effort', upshift, chars: 1600, hints, hintLevel: 'xhigh' });
-        expect(line).toBe(`Your reasoning effort starts this turn at high${why}, and this first response runs at high. Call set_effort only when the work ahead needs another level; a level you set lasts until this turn ends, and with no call the turn stays at high.${hint}`);
+        const line = reminderLine({ level: 'medium', tool: 'set_effort', upshift, chars: 1600, hints, hintLevel: 'xhigh', raiseDecay: 2, floor: 'low' });
+        expect(line).toBe(`Your reasoning effort starts this turn at medium${why}, this response included. Call set_effort for another level: a raise lasts 2 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.${hint}`);
         expect(line.split('\n')).toHaveLength(1);
       });
     }
   }
+
+  it('at default options names the decay count from the option and stays within the 250 characters it held before the decay', () => {
+    const line = reminderLine({ level: 'medium', tool: 'mcp__auto-effort__set_effort', upshift: null, chars: 10, hints: [], hintLevel: 'xhigh', raiseDecay: 2, floor: 'low' });
+    expect(line).toBe('Your reasoning effort starts this turn at medium, this response included. Call mcp__auto-effort__set_effort for another level: a raise lasts 2 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.');
+    expect(line.length).toBeLessThanOrEqual(250);
+  });
+
+  it.each([
+    ['raiseDecay 0 says a level lasts the turn', { level: 'high', raiseDecay: 0, floor: 'low' }, 'Your reasoning effort starts this turn at high, and this first response runs at high. Call set_effort only when the work ahead needs another level; a level you set lasts until this turn ends, and with no call the turn stays at high.'],
+    ['a floor above low leaves low unnamed', { level: 'high', raiseDecay: 3, floor: 'medium' }, 'Your reasoning effort starts this turn at high, this response included. Call set_effort for another level: a raise lasts 3 requests, then high returns; a lower one lasts the turn.'],
+    ['a raise of one request says request', { level: 'high', raiseDecay: 1, floor: 'medium' }, 'Your reasoning effort starts this turn at high, this response included. Call set_effort for another level: a raise lasts 1 request, then high returns; a lower one lasts the turn.'],
+    ['a turn planned at low leaves low unnamed', { level: 'low', raiseDecay: 2, floor: 'low' }, 'Your reasoning effort starts this turn at low, this response included. Call set_effort for another level: a raise lasts 2 requests, then low returns; a lower one lasts the turn.'],
+  ] as const)('%s', (_name, input, text) => {
+    expect(reminderLine({ ...input, tool: 'set_effort', upshift: null, chars: 10, hints: [], hintLevel: 'xhigh' })).toBe(text);
+  });
 });
 
 describe('heldLine', () => {
@@ -56,6 +79,13 @@ describe('heldLine', () => {
 describe('setText', () => {
   it('names the level applied and that it holds until the turn ends or auto', () => {
     expect(setText('medium', 'medium', 'medium', 'xhigh')).toBe('Effort set to medium from your next request; it holds until this turn ends, or until you call set_effort with auto.');
+  });
+
+  it('names how many requests a raise lasts and the planned level it returns to', () => {
+    expect(setText('xhigh', 'xhigh', 'low', 'xhigh', { requests: 2, planned: 'medium' })).toBe('Effort set to xhigh from your next request; it lasts 2 requests, then the planned medium returns. Call set_effort again to keep it.');
+    expect(setText('high', 'high', 'low', 'xhigh', { requests: 1, planned: 'medium' })).toBe('Effort set to high from your next request; it lasts 1 request, then the planned medium returns. Call set_effort again to keep it.');
+    expect(toolDescription('low', 'xhigh', 1).split('\n')[0]).toBe("set_effort: set your reasoning effort from your next request, over the automatic rules. A level above the turn's planned level lasts 1 request, then the planned level returns; calling again keeps it. Any other level holds until this turn ends.");
+    expect(setText('xhigh', 'max', 'low', 'xhigh', { requests: 3, planned: 'high' })).toBe('Effort set to xhigh from your next request (max is above the ceiling xhigh); it lasts 3 requests, then the planned high returns. Call set_effort again to keep it.');
   });
 
   it('says why a clamped level differs from the one asked', () => {
@@ -72,6 +102,13 @@ describe('handBackText', () => {
     [{ held: true, level: null, outranked: 'your /effort pin at low still applies until /auto-effort on' }, 'Effort handed back to the automatic rules; your /effort pin at low still applies until /auto-effort on.'],
   ] as const)('answers %j', (input, text) => {
     expect(handBackText(input)).toBe(text);
+  });
+});
+
+describe('level notes', () => {
+  it('names the level of a change, and after a decay that the planned level is back and how to raise it again', () => {
+    expect(levelNote('high')).toBe('auto-effort: effort is high from this request on.');
+    expect(decayNote('medium', 'mcp__auto-effort__set_effort')).toBe('auto-effort: your raise ran its requests; effort is back to medium from this request on. Call mcp__auto-effort__set_effort to raise it again.');
   });
 });
 
