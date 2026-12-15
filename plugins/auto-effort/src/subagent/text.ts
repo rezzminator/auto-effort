@@ -84,12 +84,15 @@ export const whyHoldDecayed = (level: string, requests: number): string => `no n
 /** What a steered agent reads after its parent set its level with effort_grant. */
 export const WHY_GRANTED = 'your parent set it; it holds until you call effort_auto';
 export const WHY_GRANTED_AUTO = 'your parent handed it back to the automatic rules';
+/** The same two for an agent whose definition does not turn on effortControl: only its parent moves its level. */
+export const WHY_GRANTED_MANUAL = 'your parent set it; it holds until your parent changes it';
+export const WHY_GRANTED_MANUAL_AUTO = 'your parent set it back to the level you started at';
 
 export const BUTTON_ASK =
   "Ask the loop that spawned you for another reasoning effort. Give the level you need and one line of reason: what in the work needs more effort, or why less is enough. The answer either says your ask was sent, or gives you the message to send your parent yourself with SendMessage. Your effort does not change until your parent grants it; if it does not answer, you stay where you are, so keep working meanwhile.";
 
 export const BUTTON_GRANT =
-  "Set the reasoning effort of a sub-agent you spawned, by its id or name, to a level within its range, or to auto to hand it back to the automatic rules. Answer an effort_ask with it, or call it unasked. The level then holds until the agent calls effort_auto or you grant auto. Only the loop that spawned an agent can set its effort.";
+  "Set the reasoning effort of a sub-agent you spawned, by its id or name, to a level within its range, or to auto to hand it back to the automatic rules. Answer an effort_ask with it, or call it unasked. The level then holds until the agent calls effort_auto or you grant auto. Only the loop that spawned an agent can set its effort. It reaches every running sub-agent you spawned, whether or not its definition turns on effortControl; for one that does not, auto returns it to the level it started at, and the level holds until your next grant.";
 
 export const ASK_REFUSED = "Not available here: this agent's effort is not live-controlled (its definition does not turn on effortControl), so there is no level to ask for. Nothing was sent.";
 
@@ -121,14 +124,24 @@ export function askMessage(ask: { type: string; name: string | undefined; id: st
 export const GRANT_INVALID = "Nothing changed: agent must be a sub-agent's id or name, and level one of low, medium, high, xhigh, max or auto.";
 export const grantText = (id: string, level: string, floor: string, ceiling: string): string => `${id}'s effort is now ${level} (its range ${floor}..${ceiling}); it holds until the agent calls effort_auto or you grant auto. The agent reads the change on its next tool result.`;
 export const grantAutoText = (id: string, home: string, floor: string, ceiling: string): string => `${id}'s effort is back to ${home}, its home level (its range ${floor}..${ceiling}); the automatic rules steer it again.`;
+/** The grant answers for an agent whose definition does not turn on effortControl: no range, no effort_auto of its own. */
+export const grantManualText = (id: string, level: string): string => `${id}'s effort is now ${level}; it holds until you grant another level or auto. The agent reads the change on its next tool result.`;
+export const grantManualAutoText = (id: string, start: string): string => `${id}'s effort is back to ${start}, the level it started at; it holds there.`;
+export const grantModelText = (id: string, model: string): string => `Nothing changed: ${id} runs on ${model}, a model the models setting does not steer.`;
 export const grantRangeText = (id: string, level: string, floor: string, ceiling: string): string => `Nothing changed: ${level} is outside ${id}'s range ${floor}..${ceiling}.`;
-export const grantNotYoursText = (agent: string): string => `Refused: ${agent} was not spawned by you, and only the loop that spawned an agent sets its effort. Nothing changed.`;
+/** The caller's own running sub-agents, each one a grant can reach, or that there are none. */
+function ownText(own: ReadonlyArray<{ id: string; type: string; name: string | undefined; level: string }>): string {
+  if (own.length === 0) return ' You have no sub-agents running.';
+  const list = own.map((a) => `${a.id} (${a.type}${a.name === undefined ? '' : `, "${a.name}"`}) at ${a.level}`).join('; ');
+  return ` Your sub-agents still running: ${list}.`;
+}
+
+export const grantNotYoursText = (agent: string, own: ReadonlyArray<{ id: string; type: string; name: string | undefined; level: string }>): string => `Refused: ${agent} was not spawned by you, and only the loop that spawned an agent sets its effort. Nothing changed.${ownText(own)}`;
+/** A running child of the caller with no level to change yet: its requests so far carried none (not sent yet, or its model takes none). */
+export const grantUnreadyText = (id: string): string => `Nothing changed: ${id} is running, but none of its requests so far carried an effort level the plugin can change (it has not sent one yet, or its model takes none).`;
 export const grantAmbiguousText = (agent: string, ids: readonly string[]): string => `Nothing changed: several of your running agents are named ${agent} (${ids.join(', ')}); call again with one id.`;
 
-/** No steered agent of the caller answers to `agent`: says so and lists the caller's own steered agents still running. */
+/** No running sub-agent of the caller answers to `agent`: says so and lists the caller's own still running. */
 export function grantMissingText(agent: string, own: ReadonlyArray<{ id: string; type: string; name: string | undefined; level: string }>): string {
-  const head = `Nothing changed: no live-controlled agent ${agent} is running (unknown, finished, or not live-controlled).`;
-  if (own.length === 0) return `${head} You have no live-controlled agents running.`;
-  const list = own.map((a) => `${a.id} (${a.type}${a.name === undefined ? '' : `, "${a.name}"`}) at ${a.level}`).join('; ');
-  return `${head} Your live-controlled agents still running: ${list}.`;
+  return `Nothing changed: no sub-agent ${agent} of yours is running (unknown or finished).${ownText(own)}`;
 }

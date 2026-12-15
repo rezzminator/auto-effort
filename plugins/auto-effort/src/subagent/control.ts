@@ -8,7 +8,7 @@ import type { Effort } from './effort';
 import { collapse, packet as buildPacket, parseAnswer, type Tripwire } from './judge';
 import { clamp, isLevel, rank, step } from './ladder';
 import { returnLine, type ReturnWords } from './signals';
-import { announceLine, askOpenText, askRangeText, askSameText, askSentText, autoText, boundText, buttonText, grantAutoText, grantRangeText, grantText, unsafeText, unsteeredNote, whyChild, whyDecayed, whyHoldDecayed, whyJudge, whyRedispatch, whyResolved, WHY_FAIL1, WHY_FAIL2, WHY_GRANTED, WHY_GRANTED_AUTO, WHY_JUDGE_FAILED, WHY_LANDING, type Direction } from './text';
+import { announceLine, askOpenText, askRangeText, askSameText, askSentText, autoText, boundText, buttonText, grantAutoText, grantManualAutoText, grantManualText, grantModelText, grantRangeText, grantText, unsafeText, unsteeredNote, whyChild, whyDecayed, whyHoldDecayed, whyJudge, whyRedispatch, whyResolved, WHY_FAIL1, WHY_FAIL2, WHY_GRANTED, WHY_GRANTED_AUTO, WHY_GRANTED_MANUAL, WHY_GRANTED_MANUAL_AUTO, WHY_JUDGE_FAILED, WHY_LANDING, type Direction } from './text';
 
 export type Row = Record<string, unknown>;
 
@@ -48,6 +48,8 @@ export type Setup = {
   marks: Marks;
   /** The clock, in epoch ms. */
   now: () => number;
+  /** An agent whose definition does not turn on effortControl: nothing automatic moves its level, only its spawner's effort_grant. */
+  manual?: boolean;
 };
 
 type Child = { type: string; name: string | undefined; unit: string | undefined };
@@ -123,6 +125,10 @@ export class Controller {
 
   get type(): string {
     return this.setup.type;
+  }
+
+  get manual(): boolean {
+    return this.setup.manual === true;
   }
 
   get struggleOpen(): boolean {
@@ -362,15 +368,17 @@ export class Controller {
 
   /**
    * effort_grant from the agent's spawner `by`: a level within the range becomes the level and holds as after a press;
-   * `auto` does what effort_auto does. Outside the range it is refused, never clamped. The agent hears of it through
-   * its announcement.
+   * `auto` does what effort_auto does. Outside the range it is refused, never clamped, and so is any grant while the
+   * agent's latest request went on a model `models` leaves out. The agent hears of it through its announcement.
    */
   onGrant(level: Effort | 'auto', by: string): Outcome & { text: string } {
     const waiting = this.waiting();
     if (waiting !== undefined) return this.unsafe('grant', waiting, `${this.id}'s`);
     const { floor, ceiling } = this.setup;
+    if (this.model !== '' && !steers(this.setup.models, this.model)) return { text: grantModelText(this.id, this.model), actions: [log('grant-refused', { level, by, why: 'model', model: this.model })] };
     const asked = this.asked === undefined ? {} : { asked: this.asked };
     const from = this.level;
+    const manual = this.manual;
     if (level === 'auto') {
       const to = clamp(this.home, floor, ceiling);
       const held = this.held;
@@ -379,8 +387,8 @@ export class Controller {
       this.level = to;
       this.base = to;
       if (this.struggle) this.struggle.pre = to;
-      this.line = this.setup.announce ? announceLine(to, WHY_GRANTED_AUTO) : undefined;
-      return { text: grantAutoText(this.id, to, floor, ceiling), actions: [log('grant', { from, to, by, auto: true, held, ...asked })] };
+      this.line = this.setup.announce ? announceLine(to, manual ? WHY_GRANTED_MANUAL_AUTO : WHY_GRANTED_AUTO) : undefined;
+      return { text: manual ? grantManualAutoText(this.id, to) : grantAutoText(this.id, to, floor, ceiling), actions: [log('grant', { from, to, by, auto: true, held, ...asked })] };
     }
     if (rank(level) < rank(floor) || rank(level) > rank(ceiling)) return { text: grantRangeText(this.id, level, floor, ceiling), actions: [log('grant-refused', { level, by, why: 'range' })] };
     this.held = true;
@@ -388,8 +396,8 @@ export class Controller {
     this.asked = undefined;
     this.level = level;
     if (!this.struggle) this.base = level;
-    this.line = this.setup.announce ? announceLine(level, WHY_GRANTED) : undefined;
-    return { text: grantText(this.id, level, floor, ceiling), actions: [log('grant', { from, to: level, by, ...asked })] };
+    this.line = this.setup.announce ? announceLine(level, manual ? WHY_GRANTED_MANUAL : WHY_GRANTED) : undefined;
+    return { text: manual ? grantManualText(this.id, level) : grantText(this.id, level, floor, ceiling), actions: [log('grant', { from, to: level, by, ...asked })] };
   }
 
   /** A press, ask or grant refused while a cache mark holds the agent's model: nothing changes, a hold included. */

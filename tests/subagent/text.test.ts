@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { askMessage, askRelayText, grantMissingText, MAIN_ASK_REFUSED, announceLine, autoText, BUTTON_AUTO, BUTTON_DOWN, BUTTON_UP, boundText, buttonText, MAIN_REFUSED, mainEffortToolOf, REFUSED, whyChild, whyRedispatch } from '../../plugins/auto-effort/src/subagent/text.ts';
+import { askMessage, askRelayText, grantMissingText, grantNotYoursText, MAIN_ASK_REFUSED, announceLine, autoText, BUTTON_AUTO, BUTTON_DOWN, BUTTON_UP, boundText, buttonText, MAIN_REFUSED, mainEffortToolOf, REFUSED, whyChild, whyRedispatch } from '../../plugins/auto-effort/src/subagent/text.ts';
 
 describe('button texts', () => {
   it('R-12: the three descriptions are the spec text, character for character', () => {
@@ -79,10 +79,10 @@ describe('effort_ask and effort_grant texts', () => {
     expect(MAIN_ASK_REFUSED(undefined)).toBe('Not available here: effort_ask asks the loop that spawned a sub-agent, and the main chat has none; no tool here sets its effort, the user sets it with /effort. Nothing was sent.');
   });
 
-  it("a grant naming no running steered agent lists the caller's own, or says there are none", () => {
-    expect(grantMissingText('ghost', [])).toBe('Nothing changed: no live-controlled agent ghost is running (unknown, finished, or not live-controlled). You have no live-controlled agents running.');
-    expect(grantMissingText('ghost', [{ id: 'a1', type: 'lead', name: 'x', level: 'high' }, { id: 'a2', type: 'builder', name: undefined, level: 'low' }])).toBe(
-      'Nothing changed: no live-controlled agent ghost is running (unknown, finished, or not live-controlled). Your live-controlled agents still running: a1 (lead, "x") at high; a2 (builder) at low.',
-    );
+  it("a grant naming no running sub-agent, or another spawner's, lists the caller's own, or says there are none", () => {
+    const own = [{ id: 'a1', type: 'lead', name: 'x', level: 'high' }, { id: 'a2', type: 'builder', name: undefined, level: 'low' }];
+    expect(grantMissingText('ghost', [])).toBe('Nothing changed: no sub-agent ghost of yours is running (unknown or finished). You have no sub-agents running.');
+    expect(grantMissingText('ghost', own)).toBe('Nothing changed: no sub-agent ghost of yours is running (unknown or finished). Your sub-agents still running: a1 (lead, "x") at high; a2 (builder) at low.');
+    expect(grantNotYoursText('b1', own)).toBe('Refused: b1 was not spawned by you, and only the loop that spawned an agent sets its effort. Nothing changed. Your sub-agents still running: a1 (lead, "x") at high; a2 (builder) at low.');
   });
 });

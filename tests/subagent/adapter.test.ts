@@ -1261,7 +1261,7 @@ suite('buttons', () => {
     const x = engine(new Map(), { files: LEAD });
     await x.spawned('Build X.', 'L1', { subagentType: 'lead', name: 'builder-1' });
     await x.sessionStart();
-    expect((await x.tool('P9', GRANT, { agent: 'L1', level: 'high' })).out.result).toBe('Refused: L1 was not spawned by you, and only the loop that spawned an agent sets its effort. Nothing changed.');
+    expect((await x.tool('P9', GRANT, { agent: 'L1', level: 'high' })).out.result).toBe('Refused: L1 was not spawned by you, and only the loop that spawned an agent sets its effort. Nothing changed. You have no sub-agents running.');
     const grant = await x.tool(undefined, GRANT, { agent: 'builder-1', level: 'xhigh' });
     expect(grant.called).toBe(false);
     expect(grant.out.result).toBe("L1's effort is now xhigh (its range medium..xhigh); it holds until the agent calls effort_auto or you grant auto. The agent reads the change on its next tool result.");
@@ -1281,8 +1281,72 @@ suite('buttons', () => {
     await x.spawned('Build Y.', 'L2', { subagentType: 'lead' });
     await x.sessionStart();
     await x.complete('L2');
-    expect((await x.tool(undefined, GRANT, { agent: 'L2', level: 'high' })).out.result).toBe('Nothing changed: no live-controlled agent L2 is running (unknown, finished, or not live-controlled). Your live-controlled agents still running: L1 (lead) at medium.');
-    expect((await x.tool('P9', GRANT, { agent: 'L9', level: 'high' })).out.result).toBe('Nothing changed: no live-controlled agent L9 is running (unknown, finished, or not live-controlled). You have no live-controlled agents running.');
+    expect((await x.tool(undefined, GRANT, { agent: 'L2', level: 'high' })).out.result).toBe('Nothing changed: no sub-agent L2 of yours is running (unknown or finished). Your sub-agents still running: L1 (lead) at medium.');
+    expect((await x.tool('P9', GRANT, { agent: 'L9', level: 'high' })).out.result).toBe('Nothing changed: no sub-agent L9 of yours is running (unknown or finished). You have no sub-agents running.');
+  });
+
+  // An agent whose definition does not turn on effortControl, as the main chat sees it: spawned with a tag, or with none.
+  const VIS = agentFile('visualizer', 'effort: high');
+
+  it('effort_grant: reaches a running child whose definition does not opt in; the level holds on its later requests and nothing automatic moves it', async () => {
+    const x = engine(new Map(), { files: { ...LEAD, ...VIS } });
+    await x.spawned('[effort: xhigh] Draw A.', 'V1', { subagentType: 'visualizer', name: 'vis-1' });
+    await x.spawned('Land it.', 'U1', { subagentType: 'flights:lander' });
+    await x.spawned('Build X.', 'L1', { subagentType: 'lead' });
+    await x.sessionStart();
+    expect(await x.step('V1', 'low', undefined, OPUS)).toBe('xhigh');
+    expect(await x.step('U1', 'medium', undefined, OPUS)).toBe('medium');
+    const grant = await x.tool(undefined, GRANT, { agent: 'vis-1', level: 'medium' });
+    expect(grant.called).toBe(false);
+    expect(grant.out.result).toBe("V1's effort is now medium; it holds until you grant another level or auto. The agent reads the change on its next tool result.");
+    expect(await x.step('V1', 'xhigh', undefined, OPUS)).toBe('medium');
+    expect((await x.tool('V1', 'Bash', { command: 'npm test' }, { result: {}, text: 'FAIL a', isError: false })).out.context).toEqual(['auto-effort: your reasoning effort is now medium — your parent set it; it holds until your parent changes it.']);
+    expect((await x.tool('V1', 'mcp__auto-effort__effort_up', {})).out.result).toBe("Not available here: this agent's effort is not live-controlled (its definition does not turn on effortControl). Nothing changed.");
+    for (let i = 0; i < 10; i++) expect(await x.step('V1', 'xhigh', undefined, OPUS)).toBe('medium');
+    expect((await x.tool(undefined, GRANT, { agent: 'U1', level: 'max' })).out.result).toBe("U1's effort is now max; it holds until you grant another level or auto. The agent reads the change on its next tool result.");
+    expect(await x.step('U1', 'medium', undefined, OPUS)).toBe('max');
+    expect((await x.tool(undefined, GRANT, { agent: 'V1', level: 'auto' })).out.result).toBe("V1's effort is back to xhigh, the level it started at; it holds there.");
+    expect(await x.step('V1', 'low', undefined, OPUS)).toBe('xhigh');
+    expect((await x.tool(undefined, GRANT, { agent: 'L1', level: 'xhigh' })).out.result).toBe("L1's effort is now xhigh (its range medium..xhigh); it holds until the agent calls effort_auto or you grant auto. The agent reads the change on its next tool result.");
+    expect(await x.step('L1', 'low', undefined, OPUS)).toBe('xhigh');
+    expect((await x.rows()).filter((row) => row.event === 'grant').map((row) => [row.agent, row.from, row.to])).toEqual([['V1', 'xhigh', 'medium'], ['U1', 'medium', 'max'], ['V1', 'medium', 'xhigh'], ['L1', 'medium', 'xhigh']]);
+  });
+
+  it("effort_grant: a finished, unknown or other spawner's agent is refused naming the caller's running children, and an agent on a model outside models by that model", async () => {
+    const x = engine(new Map(), { files: VIS });
+    await x.spawned('[effort: xhigh] Draw A.', 'V1', { subagentType: 'visualizer', name: 'vis-1' });
+    await x.spawned('Draw B.', 'V2', { subagentType: 'visualizer' });
+    await x.spawned('Draw C.', 'Z1', { subagentType: 'visualizer', parentAgentId: 'P7' });
+    await x.spawned('Land it.', 'W1', { subagentType: 'flights:lander', name: 'land-1' });
+    await x.sessionStart();
+    expect((await x.tool(undefined, GRANT, { agent: 'land-1', level: 'medium' })).out.result).toBe('Nothing changed: W1 is running, but none of its requests so far carried an effort level the plugin can change (it has not sent one yet, or its model takes none).');
+    expect(await x.step('W1', 'high', undefined, OPUS)).toBe('high');
+    expect((await x.tool(undefined, GRANT, { agent: 'W1', level: 'medium' })).out.result).toBe("W1's effort is now medium; it holds until you grant another level or auto. The agent reads the change on its next tool result.");
+    await x.complete('W1');
+    await x.complete('V2');
+    const running = ' Your sub-agents still running: V1 (visualizer, "vis-1") at xhigh.';
+    expect((await x.tool(undefined, GRANT, { agent: 'V2', level: 'medium' })).out.result).toBe(`Nothing changed: no sub-agent V2 of yours is running (unknown or finished).${running}`);
+    expect((await x.tool(undefined, GRANT, { agent: 'ghost', level: 'medium' })).out.result).toBe(`Nothing changed: no sub-agent ghost of yours is running (unknown or finished).${running}`);
+    expect((await x.tool(undefined, GRANT, { agent: 'Z1', level: 'medium' })).out.result).toBe(`Refused: Z1 was not spawned by you, and only the loop that spawned an agent sets its effort. Nothing changed.${running}`);
+    expect((await x.tool('Q9', GRANT, { agent: 'ghost', level: 'medium' })).out.result).toBe('Nothing changed: no sub-agent ghost of yours is running (unknown or finished). You have no sub-agents running.');
+    expect(await x.step('V1', 'low', undefined, 'claude-haiku-5-5')).toBe('xhigh');
+    expect((await x.tool(undefined, GRANT, { agent: 'V1', level: 'medium' })).out.result).toBe('Nothing changed: V1 runs on claude-haiku-5-5, a model the models setting does not steer.');
+    expect(await x.step('V1', 'low', undefined, 'claude-haiku-5-5')).toBe('xhigh');
+  });
+
+  it("effort_grant: a granted change to a child that does not opt in takes the cache check, and a failure's mark refuses the next grant", async () => {
+    const NOVA = 'claude-nova-9';
+    const cached = (read: number, write: number) => ({ input_tokens: 10, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write });
+    const x = engine(new Map(), { files: VIS, options: { models: ['*'], unknownModels: 'probation' } });
+    await x.spawned('[effort: xhigh] Draw A.', 'V1', { subagentType: 'visualizer' });
+    await x.sessionStart();
+    expect(await x.step('V1', 'low', undefined, NOVA, '', cached(0, 5000))).toBe('xhigh');
+    await x.tool(undefined, GRANT, { agent: 'V1', level: 'medium' });
+    expect(await x.step('V1', 'low', undefined, NOVA, '', cached(200, 100))).toBe('medium');
+    expect((await x.rows()).filter((row) => row.event === 'canary')).toEqual([expect.objectContaining({ agent: 'V1', model: NOVA, from: 'xhigh', to: 'medium', verdict: 'fail', ratio: 0.04 })]);
+    const mark = (x.stored.get('state') as { unsafe: Record<string, { at: string; from: string; to: string }> }).unsafe[NOVA]!;
+    expect([mark.from, mark.to]).toEqual(['xhigh', 'medium']);
+    expect((await x.tool(undefined, GRANT, { agent: 'V1', level: 'high' })).out.result).toBe(`Not applied: auto-effort does not change effort on ${NOVA} (unsafe): changing it rewrites this model's prompt cache, so V1's effort stays at medium. It checks again at ${new Date(Date.parse(mark.at) + 3_600_000).toISOString()}.`);
   });
 
   // The plugin log rows a stand-in append command received: a warning the log holds stays off the screen.
