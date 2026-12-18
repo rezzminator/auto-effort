@@ -41,6 +41,8 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
   const sess = { id: 'sess1' };
   // The host's plugin state outlives a plugin reload: one value per (plugin, key, id).
   const state = new Map<string, unknown>();
+  // The options of each state write, by the same key: `lasts` keeps a value with the conversation.
+  const stateOptions = new Map<string, unknown>();
   const stateKey = (ref: { plugin: string; key: string; id?: string }) => `${ref.plugin}/${ref.key}/${ref.id ?? ''}`;
   // Each child `$.process.spawn` starts: a keeper prints its pid (4242 on), then runs until `end()` or its loop is left.
   // 'noisy' writes a shell warning to stderr first and its pid in two pieces; a `gate` holds the pid back until it opens.
@@ -120,7 +122,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
     clock: { now: async () => Date.now(), sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.min(ms, 30))) },
     state: {
       get: async (ref: { plugin: string; key: string; id?: string }) => ({ value: state.get(stateKey(ref)), version: 1 }),
-      set: async (ref: { plugin: string; key: string; id?: string }, value: unknown) => (state.set(stateKey(ref), JSON.parse(JSON.stringify(value))), { isSet: true, version: 2 }),
+      set: async (ref: { plugin: string; key: string; id?: string }, value: unknown, options?: unknown) => (state.set(stateKey(ref), JSON.parse(JSON.stringify(value))), stateOptions.set(stateKey(ref), options), { isSet: true, version: 2 }),
     },
   };
   // The suite runs under the planning the plugin shipped before turns planned at medium with no length upshift, unless a test sets its own.
@@ -133,7 +135,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
   };
   const sent: any[] = [];
   const api = {
-    $, sess, state, logs, logged, statuses, toasts, files, writes, store, registered, commands, configSets, hooks, sent, keepers, spawning, appended, appending,
+    $, sess, state, stateOptions, logs, logged, statuses, toasts, files, writes, store, registered, commands, configSets, hooks, sent, keepers, spawning, appended, appending,
     // A plugin reload (or an option change): the module registers again and builds a new controller; the host's state stays.
     reload: (opts: Record<string, unknown> = options) => {
       hooks.length = 0;
@@ -189,7 +191,7 @@ suite('plugin reload', () => {
     expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'high' });
   });
 
-  it('keeps the pin of the user\'s /effort across a reload', async () => {
+  it('keeps the pin of the user\'s /effort across a reload, and with the conversation for a resumed chat', async () => {
     const e = engine();
     await e.start();
     await e.prompt();
@@ -201,6 +203,8 @@ suite('plugin reload', () => {
     const kept = await e.step({ turnId: 't3', effort: 'low' });
     expect(kept).toMatchObject({ effort: 'low' });
     await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'pin', level: 'low' }));
+    expect(e.state.get('auto-effort/session/sess1')).toMatchObject({ pin: 'low' });
+    expect(e.stateOptions.get('auto-effort/session/sess1')).toEqual({ lasts: 'transcript' });
   });
 
   it('starts a new session after /clear on and unpinned, even after a reload', async () => {

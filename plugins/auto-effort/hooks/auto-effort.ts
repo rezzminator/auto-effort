@@ -500,7 +500,8 @@ async function ensureTool($: EngineInterface, st: State): Promise<void> {
   st.toolKey = key;
 }
 
-// The host keeps the on/off and the pin per session id, so a reload (an option change) builds a controller that carries on.
+// The host keeps the on/off and the pin per session id, so a reload (an option change) builds a controller that carries on;
+// the value is kept with the conversation (`lasts`), so a resumed chat in a new process gets it back too.
 // Only a value read back counts as saved: after a failed or unusable read the next save writes what the session does.
 async function restoreSession($: EngineInterface, st: State): Promise<void> {
   if (st.sessionId === undefined) return;
@@ -534,7 +535,7 @@ async function saveSession($: EngineInterface, st: State): Promise<void> {
   if (text === st.savedSession) return;
   let failure: unknown;
   try {
-    const result = await $.state.set({ plugin: 'auto-effort', key: 'session', id: st.sessionId }, now);
+    const result = await $.state.set({ plugin: 'auto-effort', key: 'session', id: st.sessionId }, now, { lasts: 'transcript' });
     if (result.isSet) {
       st.savedSession = text;
       st.saveFailed = '';

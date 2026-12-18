@@ -2,6 +2,12 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- A `/effort` pin, `/auto-effort off` and the main chat's `set_effort` level now survive a resumed chat (`claude --resume`, a restart): they are kept with the conversation, where before only a `/reload-plugins` kept them.
+
 ## [3.7.0] — 2026-12-15
 
 ### Changed
