@@ -41,6 +41,8 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
   const sess = { id: 'sess1' };
   // The host's plugin state outlives a plugin reload: one value per (plugin, key, id).
   const state = new Map<string, unknown>();
+  // The options of each state write, by the same key: `lasts` keeps a value with the conversation.
+  const stateOptions = new Map<string, unknown>();
   const stateKey = (ref: { plugin: string; key: string; id?: string }) => `${ref.plugin}/${ref.key}/${ref.id ?? ''}`;
   // Each child `$.process.spawn` starts: a keeper prints its pid (4242 on), then runs until `end()` or its loop is left.
   // 'noisy' writes a shell warning to stderr first and its pid in two pieces; a `gate` holds the pid back until it opens.
@@ -93,7 +95,11 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
     },
     fs: {
       exists: async (path: string) => files.has(path),
-      read: async (path: string) => files.get(path) ?? '',
+      read: async (path: string, range?: { offset: number; length: number }) => {
+        const text = files.get(path) ?? '';
+        return range === undefined ? text : Buffer.from(text).subarray(range.offset, range.offset + range.length).toString();
+      },
+      stat: async (path: string) => ({ size: Buffer.byteLength(files.get(path) ?? '') }),
       write: async (path: string, text: string) => {
         writes.push({ path, rows: text.split('\n').filter(Boolean).length });
         files.set(path, text);
@@ -102,6 +108,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
     ui: { log: (line: string) => logs.push(line), status: (text?: string) => statuses.push(text), toast: (text: string) => toasts.push(text) },
     session: {
       id: async () => sess.id,
+      info: async () => ({ transcriptPath: '/fake-home/u/transcript.jsonl' }),
       model: async () => OPUS,
       cwd: async () => '/work',
       append: async (args: any) => {
@@ -120,7 +127,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
     clock: { now: async () => Date.now(), sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.min(ms, 30))) },
     state: {
       get: async (ref: { plugin: string; key: string; id?: string }) => ({ value: state.get(stateKey(ref)), version: 1 }),
-      set: async (ref: { plugin: string; key: string; id?: string }, value: unknown) => (state.set(stateKey(ref), JSON.parse(JSON.stringify(value))), { isSet: true, version: 2 }),
+      set: async (ref: { plugin: string; key: string; id?: string }, value: unknown, options?: unknown) => (state.set(stateKey(ref), JSON.parse(JSON.stringify(value))), stateOptions.set(stateKey(ref), options), { isSet: true, version: 2 }),
     },
   };
   // The suite runs under the planning the plugin shipped before turns planned at medium with no length upshift, unless a test sets its own.
@@ -133,7 +140,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
   };
   const sent: any[] = [];
   const api = {
-    $, sess, state, logs, logged, statuses, toasts, files, writes, store, registered, commands, configSets, hooks, sent, keepers, spawning, appended, appending,
+    $, sess, state, stateOptions, logs, logged, statuses, toasts, files, writes, store, registered, commands, configSets, hooks, sent, keepers, spawning, appended, appending,
     // A plugin reload (or an option change): the module registers again and builds a new controller; the host's state stays.
     reload: (opts: Record<string, unknown> = options) => {
       hooks.length = 0;
@@ -189,7 +196,7 @@ suite('plugin reload', () => {
     expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'high' });
   });
 
-  it('keeps the pin of the user\'s /effort across a reload', async () => {
+  it('keeps the pin of the user\'s /effort across a reload, and with the conversation for a resumed chat', async () => {
     const e = engine();
     await e.start();
     await e.prompt();
@@ -201,6 +208,8 @@ suite('plugin reload', () => {
     const kept = await e.step({ turnId: 't3', effort: 'low' });
     expect(kept).toMatchObject({ effort: 'low' });
     await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'pin', level: 'low' }));
+    expect(e.state.get('auto-effort/session/sess1')).toMatchObject({ pin: 'low' });
+    expect(e.stateOptions.get('auto-effort/session/sess1')).toEqual({ lasts: 'transcript' });
   });
 
   it('starts a new session after /clear on and unpinned, even after a reload', async () => {
@@ -669,6 +678,33 @@ suite('prompt.submit', () => {
     expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'xhigh' });
     const delivered = await e.prompt('also this', { turnId: 't2', wait: false });
     expect(delivered.context).toBeUndefined();
+  });
+
+  it('plans no turn from a prompt the user pulled back before it was delivered, and one re-sent plans once', async () => {
+    const e = engine({ planUpshiftPatterns: ['design'] });
+    await e.start();
+    const queue = (operation: string, at: number, content: string) => JSON.stringify({ type: 'queue-operation', operation, timestamp: new Date(at).toISOString(), content });
+    const now = Date.now();
+    await e.prompt('rename it');
+    await e.step({ turnId: 't1' });
+    await e.prompt('think about the retry design', { turnId: 't1', wait: false });
+    e.files.set('/fake-home/u/transcript.jsonl', [queue('enqueue', now + 500, 'think about the retry design'), queue('popAll', now + 2000, 'think about the retry design')].join('\n'));
+    // the withdrawn text plans nothing: the next turn is the ordinary one
+    expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'high' });
+    await e.prompt('rename it again');
+    await e.step({ turnId: 't3' });
+    // delivered: its enqueue is followed by remove, so it still plans the next turn
+    await e.prompt('think about the other design', { turnId: 't3', wait: false });
+    e.files.set('/fake-home/u/transcript.jsonl', [queue('enqueue', now + 600, 'think about the other design'), queue('remove', now + 700, 'think about the other design')].join('\n'));
+    // read once while it waits: once delivered, later steps of the running turn read the transcript no more
+    const get = e.files.get.bind(e.files);
+    let reads = 0;
+    e.files.get = (path: string) => ((reads += path === '/fake-home/u/transcript.jsonl' ? 1 : 0), get(path));
+    await e.step({ turnId: 't3' });
+    const settled = reads;
+    await e.step({ turnId: 't3' });
+    expect([settled > 0, reads - settled]).toEqual([true, 0]);
+    expect(await e.step({ turnId: 't4' })).toMatchObject({ effort: 'xhigh' });
   });
 
   it('starts a new session after /clear: its rows go to its own file and `/auto-effort off` of the last one ends', async () => {

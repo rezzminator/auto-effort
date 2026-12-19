@@ -5,7 +5,7 @@
 **Claude sets its own reasoning effort. The Claude Code main chat gets a `set_effort` tool: the model raises its effort when the work turns hard and lowers it when only mechanical steps remain. A sub-agent's effort is set per spawn, and an agent that opts in steps its own effort with its trouble.**
 
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)](https://docs.claude.com/en/docs/claude-code/plugins)
-[![Version](https://img.shields.io/badge/version-3.7.0-blue)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.7.1-blue)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
 </div>
@@ -362,7 +362,7 @@ and not retried until the next session start.
 ## Limits
 
 - A sub-agent is steered by its tag, by `effortControl` and by the `effort_*` buttons only: `set_effort`, the planned level and the main chat's test rules belong to the main chat. The cache check and its marks are shared: a sub-agent's change that keeps the cache lifts a mark but counts toward no probation, and `canaryThreshold` and `cacheTtlSeconds` are the main chat's.
-- The session's on/off, a `/effort` pin and the model's own level survive a `/reload-plugins` or a settings change, which reloads the plugin; they are kept per session id, so a new chat starts without them. `/clear` starts a new session: on, the pin kept, no model level, its own log file. The model gate's marks and probation counts are saved in the plugin's host store, outside any one session.
+- The session's on/off, a `/effort` pin and the model's own level survive a `/reload-plugins` or a settings change, which reloads the plugin, and a resumed chat (`claude --resume`, a restart), as they are kept with the conversation; they are kept per session id, so a new chat starts without them. `/clear` starts a new session: on, the pin kept, no model level, its own log file. The model gate's marks and probation counts are saved in the plugin's host store, outside any one session.
 - The main chat counts a test run by its whole command: a command that mentions a runner (`grep pytest notes.md`) counts, and a runner no `testCommandPatterns` entry names counts nothing. Add your own runner or script as an entry.
 - A test run's verdict is text in its result: one that prints none of the `failurePatterns` passes, even when it failed another way (a compile error, a crash before the first test).
 - `testCommandPatterns` and `failurePatterns` are regular expressions checked for syntax only; a pattern that backtracks without end can stall the tool-result hook on a long result. Keep them plain.

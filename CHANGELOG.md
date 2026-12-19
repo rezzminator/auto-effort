@@ -2,6 +2,13 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [3.7.1] — 2026-12-19
+
+### Fixed
+
+- A prompt the user typed over a running turn and pulled back into the prompt bar before it was delivered no longer plans the next turn's effort: the queued text is dropped when the transcript's queue records show the pull-back. A transcript that cannot be read leaves it as before.
+- A `/effort` pin, `/auto-effort off` and the main chat's `set_effort` level now survive a resumed chat (`claude --resume`, a restart): they are kept with the conversation, where before only a `/reload-plugins` kept them.
+
 ## [3.7.0] — 2026-12-15
 
 ### Changed

@@ -139,6 +139,8 @@ export class Controller {
   private turn: Turn | null = null;
   private turnId: string | undefined;
   private pendingText: string | undefined;
+  /** The `at` (ms) of the prompt that set `pendingText`, when it was typed over a running turn. */
+  private pendingAt: number | undefined;
   private lastModel: string | undefined;
   private inflight: Inflight | undefined;
   private last: Sample | undefined;
@@ -225,6 +227,7 @@ export class Controller {
     this.turn = null;
     this.turnId = undefined;
     this.pendingText = undefined;
+    this.pendingAt = undefined;
     this.lastModel = undefined;
     this.inflight = undefined;
     this.last = undefined;
@@ -249,18 +252,37 @@ export class Controller {
    * A prompt arrives. One typed between turns, or typed mid-turn to wait for the running turn, starts a turn: that turn is
    * planned from it. One delivered into the running turn gets no reminder; its text only plans a next turn no prompt announces.
    */
-  onPrompt(input: { text: string; model: string | undefined; midTurn: boolean; wait?: boolean }): { reminder?: string; rows: Row[] } {
+  onPrompt(input: { text: string; model: string | undefined; midTurn: boolean; wait?: boolean; at?: number }): { reminder?: string; rows: Row[] } {
     if (input.midTurn && input.wait !== true) {
+      if (this.pendingText === undefined) this.pendingAt = input.at;
       this.pendingText ??= input.text;
       return { rows: [] };
     }
     this.pendingText = input.text;
+    this.pendingAt = input.midTurn ? input.at : undefined;
     if (input.model !== undefined) this.lastModel = input.model;
     const s = this.settingsNow;
     if (!s.turnReminder || !this.enabled || this.pin !== null || this.toolName === undefined || input.model === undefined) return { rows: [] };
     if (!this.gate(input.model).active) return { rows: [] };
     const plan = planFor(s, this.compiled, input.text);
     return { reminder: reminderLine({ ...plan, tool: this.toolName, chars: input.text.length, hintLevel: clamp('xhigh', s.floor, s.ceiling), raiseDecay: s.raiseDecay, floor: s.floor }), rows: [] };
+  }
+
+  /** The prompt text waiting to plan the next turn and when it was typed over the running turn; none for one typed between turns. */
+  pendingQueued(): { text: string; at: number } | undefined {
+    return this.pendingText !== undefined && this.pendingAt !== undefined ? { text: this.pendingText, at: this.pendingAt } : undefined;
+  }
+
+  /** The prompt `text` was delivered: it still plans the next turn, and its fate is not read again. */
+  keepPending(text: string): void {
+    if (this.pendingText === text) this.pendingAt = undefined;
+  }
+
+  /** The user pulled the prompt `text` back before it was delivered: it plans no turn. */
+  dropPending(text: string): void {
+    if (this.pendingText !== text) return;
+    this.pendingText = undefined;
+    this.pendingAt = undefined;
   }
 
   /** The mode the main chat's effort is in now, its level and why: what the state file carries. */
@@ -304,7 +326,10 @@ export class Controller {
     this.turnId = input.turnId;
     this.lastModel = input.model;
     const text = newTurn ? this.pendingText : undefined;
-    if (newTurn) this.pendingText = undefined;
+    if (newTurn) {
+      this.pendingText = undefined;
+      this.pendingAt = undefined;
+    }
     const gate = this.gate(input.model);
     const effort = input.effort;
 

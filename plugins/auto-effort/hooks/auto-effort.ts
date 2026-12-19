@@ -15,6 +15,7 @@ import { KEEPER_ARGV, stateText, type EffortState } from '../src/state';
 import { quote, toolDescription } from '../src/text';
 import { levelRow, onScreen, pluginLogCwd, pluginLogDir, PluginLogQueue, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
 import { VERSION } from '../src/version';
+import { queueFate } from '../src/withdrawn';
 
 // Thin adapter: every decision lives in src/controller.ts. A failure is logged with its context and the request,
 // the prompt or the tool result goes through as it was.
@@ -500,7 +501,8 @@ async function ensureTool($: EngineInterface, st: State): Promise<void> {
   st.toolKey = key;
 }
 
-// The host keeps the on/off and the pin per session id, so a reload (an option change) builds a controller that carries on.
+// The host keeps the on/off and the pin per session id, so a reload (an option change) builds a controller that carries on;
+// the value is kept with the conversation (`lasts`), so a resumed chat in a new process gets it back too.
 // Only a value read back counts as saved: after a failed or unusable read the next save writes what the session does.
 async function restoreSession($: EngineInterface, st: State): Promise<void> {
   if (st.sessionId === undefined) return;
@@ -534,7 +536,7 @@ async function saveSession($: EngineInterface, st: State): Promise<void> {
   if (text === st.savedSession) return;
   let failure: unknown;
   try {
-    const result = await $.state.set({ plugin: 'auto-effort', key: 'session', id: st.sessionId }, now);
+    const result = await $.state.set({ plugin: 'auto-effort', key: 'session', id: st.sessionId }, now, { lasts: 'transcript' });
     if (result.isSet) {
       st.savedSession = text;
       st.saveFailed = '';
@@ -669,6 +671,27 @@ function applyLayers($: EngineInterface, st: State, options: Readonly<Record<str
   reportErrors($, st, [...st.optionErrors, ...resolved.errors]);
   st.ctl.applySettings(resolved.settings);
   return resolved;
+}
+
+// The last bytes of the transcript hold the queue records of a prompt just typed; one read is at most 2 MiB.
+const TRANSCRIPT_TAIL = 1 << 21;
+
+// A prompt typed over a running turn is queued; if the user pulled it back before delivery, its text plans no turn.
+// A transcript that cannot be read leaves the text as it was: nothing says it was withdrawn.
+async function dropWithdrawn($: EngineInterface, st: State): Promise<void> {
+  const queued = st.ctl.pendingQueued();
+  if (queued === undefined) return;
+  try {
+    const { transcriptPath } = await $.session.info();
+    const { size } = await $.fs.stat(transcriptPath);
+    const offset = Math.max(0, size - TRANSCRIPT_TAIL);
+    const tail = await $.fs.read(transcriptPath, { offset, length: size - offset });
+    const fate = queueFate(tail, queued.text, queued.at);
+    if (fate === 'withdrawn') st.ctl.dropPending(queued.text);
+    else if (fate === 'delivered') st.ctl.keepPending(queued.text); // settled: no further step reads the transcript for it
+  } catch (error) {
+    note($, st, 'warning', 'queue-unread', 'hooks/auto-effort.ts#dropWithdrawn', 'reading the transcript for a withdrawn prompt', error, 'the queued prompt still plans the next turn');
+  }
 }
 
 // The options as /config holds them now, over the options the plugin registered with, under their variables.
@@ -1567,7 +1590,8 @@ on('prompt.submit', async ($, e, next) => {
       await ensureStarted($, st);
       await followSession($, st);
       await refresh($, st);
-      const out = st.ctl.onPrompt({ text: e.text, model: await $.session.model(), midTurn: e.turnId !== undefined, wait: e.wait });
+      await dropWithdrawn($, st);
+      const out = st.ctl.onPrompt({ text: e.text, model: await $.session.model(), midTurn: e.turnId !== undefined, wait: e.wait, at: await $.clock.now() });
       record($, st, out.rows);
       publish($, st);
       // A keeper that ended is started again off the request's path; the line names it once it runs.
@@ -1615,6 +1639,7 @@ on('turn.step', async function* ($, e, next) {if (e.agentId !== undefined) {
     let plan: StepPlan | undefined;
     try {
       await ensureStarted($, st);
+      await dropWithdrawn($, st);
       plan = st.ctl.beginStep({ turnId: e.turnId, index: e.index, model: e.model, effort: e.effort, messageCount: e.messageCount });
     } catch (error) {
       st.ctl.failStep();
