@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, reminderLine, setText, shortReason, toolDescription } from '../plugins/auto-effort/src/text.ts';
+import { countdownNote, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, reminderLine, setText, shortReason, toolDescription } from '../plugins/auto-effort/src/text.ts';
 
 // R3: the description is the model's only guide; it lists the levels the clamp lets through.
 // The description is the model's only guide; it lists the levels the clamp lets through.
@@ -108,6 +108,7 @@ describe('handBackText', () => {
 describe('level notes', () => {
   it('names the level of a change, and after a decay that the planned level is back and how to raise it again', () => {
     expect(levelNote('high')).toBe('auto-effort: effort is high from this request on.');
+    expect(countdownNote('high', 12)).toBe('high effort 12 more requests');
     expect(decayNote('medium', 'mcp__auto-effort__set_effort')).toBe('auto-effort: your raise ran its requests; effort is back to medium from this request on. Call mcp__auto-effort__set_effort to raise it again.');
   });
 });

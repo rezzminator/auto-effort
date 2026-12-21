@@ -55,8 +55,8 @@
     "raiseDecay": {
       "type": "number",
       "title": "raiseDecay: requests a raise above the planned level lasts",
-      "description": "A level the model sets with set_effort above the turn's planned level goes out on this many requests, then the turn runs at its planned level again; calling set_effort again restarts the count. 0 holds a raise until the turn ends.",
-      "default": 2,
+      "description": "A level the model sets with set_effort above the turn's planned level goes out on this many requests, then the turn runs at its planned level again; calling set_effort again restarts the count, and every 2 requests one line names the requests left. 0 holds a raise until the turn ends.",
+      "default": 20,
       "min": 0
     },
     "turnReminder": {

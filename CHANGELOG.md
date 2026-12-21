@@ -8,6 +8,11 @@ All notable changes to this plugin are recorded here. The format follows [Keep a
 
 - `set_effort` takes `ordered: true` when the user's own words named the level: such a raise holds until the turn ends instead of decaying after `raiseDecay` requests, so "change your effort to xhigh" stays xhigh for the work it was asked for.
 
+### Changed
+
+- `raiseDecay` defaults to `20`, up from `2`: a raise the model makes lasts 20 requests, so it no longer calls `set_effort` every other request to keep its level. Flip: `raiseDecay: 2`.
+- While a raise counts down, every 2 requests one line behind a tool result names the requests it has left, `high effort 12 more requests`.
+
 ## [3.7.1] — 2026-12-19
 
 ### Fixed

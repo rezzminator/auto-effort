@@ -53,7 +53,7 @@ describe('statusText', () => {
   });
 
   it("names a raise above the planned level by the requests it still goes out on", () => {
-    const { settings } = resolveSettings({});
+    const { settings } = resolveSettings({ raiseDecay: 2 });
     const ctl = new Controller(settings, EMPTY_PERSISTED, () => 0);
     const status = () => statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' });
     ctl.beginStep({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'xhigh', messageCount: 2 });
@@ -65,7 +65,7 @@ describe('statusText', () => {
   });
 
   it("says the main chat's own level is kept behind off and behind a pin", () => {
-    const { settings } = resolveSettings({});
+    const { settings } = resolveSettings({ raiseDecay: 2 });
     const ctl = new Controller(settings, EMPTY_PERSISTED, () => 0);
     ctl.setEffort({ input: { level: 'medium', reason: 'mechanical rename' }, agent: false });
     ctl.setEnabled(false);
@@ -80,7 +80,7 @@ describe('statusText', () => {
   });
 
   it("shows the main chat's own level as it is sent, clamped, and only as kept on a model the plugin does not steer", () => {
-    const { settings } = resolveSettings({});
+    const { settings } = resolveSettings({ raiseDecay: 2 });
     const ctl = new Controller(settings, EMPTY_PERSISTED, () => 0);
     ctl.restoreSession({ enabled: true, pin: null, override: { level: 'max', reason: 'deep proof', turnId: 't1' } });
     expect(statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' })).toContain('level: xhigh · model, a raise for 2 more requests, then the planned level · deep proof');

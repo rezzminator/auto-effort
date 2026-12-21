@@ -9,7 +9,7 @@ import { modelVariant, normalizeModel } from './model';
 import { planFor } from './plan';
 import { compile, type Compiled, type Settings } from './settings';
 import { stateOf, type EffortState } from './state';
-import { canaryNotice, checksAgain, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, quote, reminderLine, setText, shortReason } from './text';
+import { canaryNotice, checksAgain, countdownNote, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, quote, reminderLine, setText, shortReason } from './text';
 
 export type Row = Record<string, unknown>;
 /** What decided a turn's level: the planning level, the main chat's own set_effort level, a failing-test rise, the user's /effort. */
@@ -61,6 +61,8 @@ type Turn = {
   noted: Effort | null;
   /** Requests the main chat's raise above the planned level still goes out on (`raiseDecay`); null when no raise counts down. */
   raiseLeft: number | null;
+  /** The `raiseLeft` the last countdown note named, or the raise started at, so one count is noted once; null when no raise counts down. */
+  counted: number | null;
   /** A raise ran its requests since the last request: the next level note says the planned level is back. */
   decayed: boolean;
 };
@@ -81,6 +83,8 @@ type Inflight = {
 };
 
 /** A harness note that the command went on in the background: its result says nothing about the tests yet. */
+/** A raise that counts down is told its requests left each time this many went out. */
+const COUNTDOWN_EVERY = 2;
 const BACKGROUND = /^Command running in background with ID: \S+\.[^\r\n]*$/i;
 
 /**
@@ -384,6 +388,7 @@ export class Controller {
         wire: null,
         noted: null,
         raiseLeft: held === null ? null : this.raiseLasts(held.level, plan.level),
+        counted: held === null ? null : this.raiseLasts(held.level, plan.level),
         decayed: false,
       };
       rows.push({ event: 'decision', turnId: input.turnId, model: input.model, level: plan.level, source: 'plan', reason: plan.reason, upshift: plan.upshift, hints: plan.hintSources.length ? plan.hintSources : null, sessionEffort: effort, override: held?.level ?? null });
@@ -491,6 +496,7 @@ export class Controller {
     turn.reason = turn.planReason;
     turn.beforeRise = null;
     turn.raiseLeft = null;
+    turn.counted = null;
     turn.decayed = true;
     rows.push({ event: 'decay', turnId: turn.id, from, to: clamp(turn.startLevel, floor, ceiling), requests: raiseDecay });
   }
@@ -536,6 +542,7 @@ export class Controller {
       // The model's level stands: a passing test run no longer undoes a rise it chose over.
       turn.beforeRise = null;
       turn.raiseLeft = lasts;
+      turn.counted = lasts;
       turn.decayed = false;
     }
     return { text: setText(applied, requested, s.floor, s.ceiling, lasts === null ? undefined : { requests: lasts, planned }), rows: [{ event: 'set_effort', turnId: turn?.id ?? null, requested, applied, from, reason }] };
@@ -550,6 +557,7 @@ export class Controller {
     if (turn !== null) {
       turn.setEffortCalls += 1;
       turn.raiseLeft = null;
+      turn.counted = null;
       turn.decayed = false;
       if (held !== null) {
         turn.level = turn.startLevel;
@@ -607,7 +615,8 @@ export class Controller {
    * The note a level change inside a running turn is due, taken once per level. Claude Code moves a running turn's requests
    * to a new level only behind a user row that holds text: after a tool result alone the request keeps the old level, and
    * the change would wait for the next prompt. None before the turn's first request, at the level that went out, or while
-   * off, the user's pin or the model gate decides the effort.
+   * off, the user's pin or the model gate decides the effort. With no change due, a raise that counts down gets its
+   * requests left every `COUNTDOWN_EVERY` requests, once per count.
    */
   takeLevelNote(): string | undefined {
     const turn = this.turn;
@@ -617,7 +626,10 @@ export class Controller {
     if (level === turn.wire) {
       turn.noted = null;
       turn.decayed = false;
-      return undefined;
+      const left = turn.raiseLeft;
+      if (left === null || left <= 0 || left % COUNTDOWN_EVERY !== 0 || left === turn.counted) return undefined;
+      turn.counted = left;
+      return countdownNote(level, left);
     }
     if (level === turn.noted) return undefined;
     turn.noted = level;
