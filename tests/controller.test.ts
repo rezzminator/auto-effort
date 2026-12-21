@@ -256,6 +256,21 @@ describe('a raise decays (M3)', () => {
     expect(r.step('t2', 0).plan).toMatchObject({ level: 'medium', source: 'plan' });
   });
 
+  it('holds a raise the user ordered until the turn ends, then the next turn starts at its plan', () => {
+    const r = raised();
+    expect(r.set({ level: 'xhigh', reason: 'user ordered xhigh', ordered: true }).text).toBe(setText('xhigh', 'xhigh', 'low', 'xhigh'));
+    expect(levels(r, 1, 6)).toEqual(Array(6).fill('xhigh:model'));
+    expect(decays(r)).toEqual([]);
+    r.prompt();
+    expect(r.step('t2', 0).plan).toMatchObject({ level: 'medium', source: 'plan' });
+  });
+
+  it('decays a raise whose ordered is anything but true', () => {
+    const r = raised();
+    r.set({ level: 'xhigh', ordered: 'yes' });
+    expect(levels(r, 1, 3)).toEqual(['xhigh:model', 'xhigh:model', 'medium:plan']);
+  });
+
   it('holds a lower level set during a raise until the turn ends', () => {
     const r = raised();
     r.set({ level: 'xhigh' });

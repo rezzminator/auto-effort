@@ -2,6 +2,12 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `set_effort` takes `ordered: true` when the user's own words named the level: such a raise holds until the turn ends instead of decaying after `raiseDecay` requests, so "change your effort to xhigh" stays xhigh for the work it was asked for.
+
 ## [3.7.1] — 2026-12-19
 
 ### Fixed

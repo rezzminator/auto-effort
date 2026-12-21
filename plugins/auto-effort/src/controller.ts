@@ -503,7 +503,8 @@ export class Controller {
 
   /**
    * The model's set_effort call. A level is the main chat's own: it holds within its turn over the plan and the failing-test
-   * rise until a call with `auto` hands the effort back to them; one above the turn's planned level lasts `raiseDecay` requests. Off, the user's pin and the model gate outrank it: a level
+   * rise until a call with `auto` hands the effort back to them; one above the turn's planned level lasts `raiseDecay` requests, unless
+   * `ordered` says the user's own words named it. Off, the user's pin and the model gate outrank it: a level
    * is refused there, while `auto` is always taken.
    */
   setEffort(input: { input: Record<string, unknown>; agent: boolean }): { text: string; rows: Row[] } {
@@ -524,7 +525,8 @@ export class Controller {
     const from = turn === null ? null : turn.level;
     // Before the turn's first request its plan is not known yet: the configured planning level stands in for it.
     const planned = turn?.startLevel ?? clamp(s.planLevel, s.floor, s.ceiling);
-    const lasts = this.raiseLasts(applied, planned);
+    // A level the user's own words ordered holds until the turn ends, like a level at or below the plan.
+    const lasts = input.input.ordered === true ? null : this.raiseLasts(applied, planned);
     this.override = { level: applied, reason, turnId: this.turn?.id ?? this.turnId ?? null };
     if (turn !== null) {
       turn.level = applied;
