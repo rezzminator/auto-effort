@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Controller, readSessionState, type Row } from '../plugins/auto-effort/src/controller.ts';
 import { EMPTY_PERSISTED, markUnsafe, type Persisted } from '../plugins/auto-effort/src/gate.ts';
 import { resolveSettings } from '../plugins/auto-effort/src/settings.ts';
-import { decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, setText } from '../plugins/auto-effort/src/text.ts';
+import { countdownNote, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, setText } from '../plugins/auto-effort/src/text.ts';
 
 const OPUS = 'claude-opus-5-5';
 const NOVA = 'claude-nova-9';
@@ -198,7 +198,7 @@ describe('set_effort (R3, R6)', () => {
 // M1, M2: with default options every turn plans at medium, whatever the prompt's length.
 it('plans a turn at medium with default options, for a 5,000-character prompt too', () => {
   const r = rig({}, EMPTY_PERSISTED, {});
-  expect(r.prompt('x'.repeat(5000)).reminder).toBe('Your reasoning effort starts this turn at medium, this response included. Call mcp__auto-effort__set_effort for another level: a raise lasts 2 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.');
+  expect(r.prompt('x'.repeat(5000)).reminder).toBe('Your reasoning effort starts this turn at medium, this response included. Call mcp__auto-effort__set_effort for another level: a raise lasts 20 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.');
   expect(r.step('t1', 0).plan).toMatchObject({ send: 'medium', level: 'medium', source: 'plan', reason: 'planning turn' });
 });
 
@@ -207,7 +207,7 @@ describe('a raise decays (M3)', () => {
   const levels = (r: ReturnType<typeof rig>, from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => r.step('t1', from + i).plan).map((p) => `${p.level}:${p.source}`);
   const decays = (r: ReturnType<typeof rig>) => r.rows.filter((row) => row.event === 'decay');
   function raised(raw: Record<string, unknown> = {}) {
-    const r = rig({ planLevel: 'medium', ...raw });
+    const r = rig({ planLevel: 'medium', raiseDecay: 2, ...raw });
     r.prompt();
     r.step('t1', 0);
     return r;
@@ -224,6 +224,21 @@ describe('a raise decays (M3)', () => {
     expect(levels(r, 3, 4)).toEqual(['medium:plan', 'medium:plan']);
     expect(r.step('t1', 5).plan.send).toBe('medium');
     expect(decays(r)).toEqual([{ event: 'decay', turnId: 't1', from: 'xhigh', to: 'medium', requests: 2 }]);
+  });
+
+  it('names the requests a running raise has left every 2 requests, once per request, and never for a raise that holds the turn', () => {
+    const r = raised({ raiseDecay: 6 });
+    r.set({ level: 'high' });
+    expect(r.note()).toBe(levelNote('high'));
+    const notes = [1, 2, 3, 4, 5].map((index) => {
+      r.step('t1', index);
+      return [r.note(), r.note()];
+    });
+    expect(notes).toEqual([[undefined, undefined], [countdownNote('high', 4), undefined], [undefined, undefined], [countdownNote('high', 2), undefined], [undefined, undefined]]);
+    r.step('t1', 6);
+    expect(r.note()).toBe(decayNote('medium', TOOL));
+    r.set({ level: 'high', ordered: true });
+    expect([7, 8, 9, 10].map((index) => (r.step('t1', index), r.note()))).toEqual([undefined, undefined, undefined, undefined]);
   });
 
   it('restarts the count when set_effort raises again on the hold\'s last request', () => {
@@ -256,6 +271,21 @@ describe('a raise decays (M3)', () => {
     expect(r.step('t2', 0).plan).toMatchObject({ level: 'medium', source: 'plan' });
   });
 
+  it('holds a raise the user ordered until the turn ends, then the next turn starts at its plan', () => {
+    const r = raised();
+    expect(r.set({ level: 'xhigh', reason: 'user ordered xhigh', ordered: true }).text).toBe(setText('xhigh', 'xhigh', 'low', 'xhigh'));
+    expect(levels(r, 1, 6)).toEqual(Array(6).fill('xhigh:model'));
+    expect(decays(r)).toEqual([]);
+    r.prompt();
+    expect(r.step('t2', 0).plan).toMatchObject({ level: 'medium', source: 'plan' });
+  });
+
+  it('decays a raise whose ordered is anything but true', () => {
+    const r = raised();
+    r.set({ level: 'xhigh', ordered: 'yes' });
+    expect(levels(r, 1, 3)).toEqual(['xhigh:model', 'xhigh:model', 'medium:plan']);
+  });
+
   it('holds a lower level set during a raise until the turn ends', () => {
     const r = raised();
     r.set({ level: 'xhigh' });
@@ -280,7 +310,7 @@ describe('a raise decays (M3)', () => {
   it('counts a raise restored after a reload afresh in its own turn', () => {
     const r = raised();
     r.set({ level: 'xhigh' });
-    const after = rig({ planLevel: 'medium' });
+    const after = rig({ planLevel: 'medium', raiseDecay: 2 });
     after.ctl.restoreSession(r.ctl.sessionState());
     expect(levels(after, 1, 3)).toEqual(['xhigh:model', 'xhigh:model', 'medium:plan']);
   });

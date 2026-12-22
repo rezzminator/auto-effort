@@ -42,7 +42,7 @@ export const DEFAULTS: Settings = {
   planUpshiftPatterns: [],
   hintPatterns: ['\\bdesign', '\\barchitect', '\\btrade-?offs?\\b', '\\broot[- ]?causes?\\b', '\\bspec(s|ced|ification)?\\b', '\\bthink (hard|harder|deeply|carefully|it through)\\b', '\\bultrathink\\b'],
   planUpshiftChars: 0,
-  raiseDecay: 2,
+  raiseDecay: 20,
   turnReminder: true,
   escalateAfterFailures: 2,
   lowerOnPass: true,

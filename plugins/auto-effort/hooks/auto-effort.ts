@@ -493,6 +493,7 @@ async function ensureTool($: EngineInterface, st: State): Promise<void> {
         level: { type: 'string', enum: [...levels, 'auto'], description: 'The reasoning effort from the next request on; auto hands the effort back to the automatic rules.' },
         effort: { type: 'string', enum: [...levels, 'auto'], description: 'The same as level.' },
         reason: { type: 'string', description: 'A few words on why this level fits the work ahead.' },
+        ordered: { type: 'boolean', description: "true only when the user's own words named this level; a raise then holds until this turn ends." },
       },
     },
     isDeferred: false,
@@ -725,7 +726,7 @@ async function finishStep($: EngineInterface, st: State, raw: unknown): Promise<
 // The main chat's level is the session's, like the on/off and the pin: saved, so a reload keeps it.
 async function answerSetEffort($: EngineInterface, st: State, e: Record<string, unknown>): Promise<{ result: string }> {
   try {
-    const answer = st.ctl.setEffort({ input: { level: e.level, effort: e.effort, reason: e.reason }, agent: e.agentId !== undefined });
+    const answer = st.ctl.setEffort({ input: { level: e.level, effort: e.effort, reason: e.reason, ordered: e.ordered }, agent: e.agentId !== undefined });
     record($, st, answer.rows);
     publish($, st);
     await saveSession($, st);

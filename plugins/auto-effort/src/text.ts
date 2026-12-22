@@ -99,6 +99,11 @@ export function levelNote(level: Effort): string {
   return `auto-effort: effort is ${level} from this request on.`;
 }
 
+/** The note a running raise gets every `COUNTDOWN_EVERY` requests (`Controller.takeLevelNote`): the requests it still goes out on. */
+export function countdownNote(level: Effort, left: number): string {
+  return `${level} effort ${left} more ${left === 1 ? 'request' : 'requests'}`;
+}
+
 /** The level note when a raise ran its requests (`raiseDecay`) and the turn's planned level is back. */
 export function decayNote(level: Effort, tool: string): string {
   return `auto-effort: your raise ran its requests; effort is back to ${level} from this request on. Call ${tool} to raise it again.`;

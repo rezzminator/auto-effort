@@ -5,7 +5,7 @@
 **Claude sets its own reasoning effort. The Claude Code main chat gets a `set_effort` tool: the model raises its effort when the work turns hard and lowers it when only mechanical steps remain. A sub-agent's effort is set per spawn, and an agent that opts in steps its own effort with its trouble.**
 
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-D97757)](https://docs.claude.com/en/docs/claude-code/plugins)
-[![Version](https://img.shields.io/badge/version-3.7.1-blue)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.8.0-blue)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
 </div>
@@ -20,7 +20,7 @@
 
 ```text
 set_effort({ level: "xhigh", reason: "root cause not found after two fixes" })
-→ Effort set to xhigh from your next request; it lasts 2 requests, then the planned medium returns. Call set_effort again to keep it.
+→ Effort set to xhigh from your next request; it lasts 20 requests, then the planned medium returns. Call set_effort again to keep it.
 ```
 
 The tool is always loaded, never deferred behind tool search. Its description is the model's guide, one line per level between `floor` and `ceiling` (the floor's line also covers the lighter work, the ceiling's the heavier):
@@ -36,7 +36,7 @@ The tool is always loaded, never deferred behind tool search. Its description is
 It ends with when to move: *"Raise it the moment thinking starts: a test fails for a reason you cannot name, or a fix you were sure of did not hold. Drop to low for mechanical stretches."*
 
 - **Arguments.** `level` (a level within the range, or `auto`; `effort` is the same field) and `reason`, a few words that go to the state file and the decision log.
-- **Lifetime.** A level applies from the next request, over the planned level and the test rules. A level above the turn's planned level lasts `raiseDecay` (2) requests; the request after them runs at the planned level again and carries one line, `auto-effort: your raise ran its requests; effort is back to {level} from this request on. Call set_effort to raise it again.` A call during those requests restarts the count at the level it names. A level at or below the planned level holds until the turn ends. With `raiseDecay` 0 every level holds until the turn ends. The next turn starts at its planned level again. `auto` drops the model's level and hands the rest of the turn back to the automatic rules.
+- **Lifetime.** A level applies from the next request, over the planned level and the test rules. A level above the turn's planned level lasts `raiseDecay` (20) requests, and every 2 requests one line behind a tool result names the requests left, `high effort 12 more requests`; the request after them runs at the planned level again and carries one line, `auto-effort: your raise ran its requests; effort is back to {level} from this request on. Call set_effort to raise it again.` A call during those requests restarts the count at the level it names. A raise the model makes with `ordered: true`, because the user's own words named that level, holds until the turn ends. A level at or below the planned level holds until the turn ends. With `raiseDecay` 0 every level holds until the turn ends. The next turn starts at its planned level again. `auto` drops the model's level and hands the rest of the turn back to the automatic rules.
 - **Inside a turn.** Claude Code moves a running turn to a new level only behind a user message that holds text, so a change after a tool result alone would wait for the next prompt. After a change inside a turn (`set_effort`, a failing-test rise, a passing run's return) the plugin appends one short line behind that tool result, `auto-effort: effort is {level} from this request on.`, which the model reads and the person does not see as typed; the next request then goes at the new level.
 - **What outranks it.** Your `/effort` pin, `/auto-effort off`, a model the gate leaves alone and a model that takes no effort level. In each case the call is refused and the answer says why. A sub-agent's call is refused: `set_effort` is the main chat's.
 
@@ -73,7 +73,7 @@ It is built against the plugin API of Claude Code 2.1.296 (`types/claude-code.d.
 2. **The reminder.** With `turnReminder` on, the prompt carries one line:
 
    ```text
-   Your reasoning effort starts this turn at medium, this response included. Call set_effort for another level: a raise lasts 2 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.
+   Your reasoning effort starts this turn at medium, this response included. Call set_effort for another level: a raise lasts 20 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.
    ```
 
    A length or pattern upshift adds why (`because the prompt is long (2210 characters)`). When the prompt matches `hintPatterns` (design, architecture, trade-offs, root causes, specs, "think hard", ultrathink), the line names up to three matched words and the guide's level for that work, held within the range, and leaves the call to the model. Hints never move the planned level.
@@ -265,7 +265,7 @@ An unset or blank variable is absent. A variable that does not fit is reported b
 | `planUpshiftPatterns` | `AUTO_EFFORT_PLAN_UPSHIFT_PATTERNS` | *(none)* | One regular expression per entry, matched case-insensitively against the prompt. A prompt that matches any entry starts its turn at xhigh instead of planLevel. |
 | `hintPatterns` | `AUTO_EFFORT_HINT_PATTERNS` | `\bdesign`<br>`\barchitect`<br>`\btrade-?offs?\b`<br>`\broot[- ]?causes?\b`<br>`\bspec(s\|ced\|ification)?\b`<br>`\bthink (hard\|harder\|deeply\|carefully\|it through)\b`<br>`\bultrathink\b` | Main chat only. Regular expressions matched case-insensitively against the prompt. The reminder names up to three matching words as hints to the model; they never change the planned level. |
 | `planUpshiftChars` | `AUTO_EFFORT_PLAN_UPSHIFT_CHARS` | `0` | A prompt longer than this many characters starts its turn at xhigh instead of planLevel; 0 turns the length upshift off. |
-| `raiseDecay` | `AUTO_EFFORT_RAISE_DECAY` | `2` | A level the model sets with set_effort above the turn's planned level goes out on this many requests, then the turn runs at its planned level again; calling set_effort again restarts the count. 0 holds a raise until the turn ends. |
+| `raiseDecay` | `AUTO_EFFORT_RAISE_DECAY` | `20` | A level the model sets with set_effort above the turn's planned level goes out on this many requests, then the turn runs at its planned level again; calling set_effort again restarts the count. 0 holds a raise until the turn ends. |
 | `turnReminder` | `AUTO_EFFORT_TURN_REMINDER` | `true` | On: each prompt carries one line naming the effort the turn starts at and asking the model to call set_effort only when the work needs another level. Off: only the tool's description asks for the call. |
 | `escalateAfterFailures` | `AUTO_EFFORT_ESCALATE_AFTER_FAILURES` | `2` | After this many failing test runs in a row in one turn the effort rises one step, up to the ceiling, for the requests that follow; the count then starts again. A passing test run sets the count back to 0. |
 | `lowerOnPass` | `AUTO_EFFORT_LOWER_ON_PASS` | `true` | On: the first passing test run after a rise returns the effort to the level the turn had before its failing streak raised it (never below floor), unless the model set a level with set_effort since. Off: the raised level holds until the turn ends. |
