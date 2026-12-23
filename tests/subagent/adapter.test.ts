@@ -1231,7 +1231,9 @@ suite('buttons', () => {
   const ASK = 'mcp__thinking-harder__effort_ask';
   const GRANT = 'mcp__thinking-harder__effort_grant';
 
-  const askText = (who: string, from: string, asked: string, id: string, reason: string) => `thinking-harder: your sub-agent ${who} (agent id ${id}) runs at ${from} reasoning effort and asks for ${asked}. To grant it, call mcp__thinking-harder__effort_grant({"agent":"${id}","level":"${asked}"}), loading that tool first if it is not loaded; not answering leaves it at ${from}. Its reason: ${reason}`;
+  const BARS: Record<string, string> = { low: '▁', medium: '▁▂', high: '▁▂▄', xhigh: '▁▂▄▆' };
+  const askText = (who: string, from: string, asked: string, id: string, reason: string) =>
+    `🧠 Your sub-agent ${who} asks to think harder\n\n   ${BARS[from]} ${from}  →  ${BARS[asked]} ${asked}\n   “${reason}”\n\n   Grant: call mcp__thinking-harder__effort_grant({"agent":"${id}","level":"${asked}"}), loading that tool first if it is not loaded\n   Leave: do not answer, and it stays at ${from}`;
   const ASKED = (level: string) => `Asked: your request goes to the loop that spawned you. Your effort stays at ${level} until it answers; keep working.`;
   /** The ask's delivery runs after its call: waits for the sent messages. */
   const sent = (x: ReturnType<typeof engine>, n: number) => until(() => expect(x.sends.length + x.prompts.length).toBe(n));
@@ -1324,7 +1326,7 @@ suite('buttons', () => {
       await sent(x, 1);
       await x.tick();
       expect((await x.tool('L1', 'Read', { file_path: '/proj/a' })).out.context).toEqual([
-        `thinking-harder: your effort_ask could not be delivered for you (no such agent). If you have a SendMessage tool, call it once with to "${to}" and, as the whole message, the one line below. Without one your parent was not told, and nothing will change. Either way your effort stays at medium; keep working.\n${askText('lead', 'medium', 'high', 'L1', 'r')}`,
+        `thinking-harder: your effort_ask could not be delivered for you (no such agent). If you have a SendMessage tool, call it once with to "${to}" and, as the whole message, the text below. Without one your parent was not told, and nothing will change. Either way your effort stays at medium; keep working.\n${askText('lead', 'medium', 'high', 'L1', 'r')}`,
       ]);
       expect((await x.tool('L1', 'Read', { file_path: '/proj/a' })).out.context).toBeUndefined();
       expect(askRecords().map((r) => r.state)).toEqual(['waiting']);

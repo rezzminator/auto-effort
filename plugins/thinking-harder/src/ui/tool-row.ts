@@ -4,9 +4,8 @@
 
 import type { ThinkingHarderCall } from '../../contract';
 import type { Effort } from '../levels';
-import { rank } from '../levels';
 import type { AskRecord } from '../subagent/asks';
-import { cells, clip, column, meter, row, text, type Node } from './meter';
+import { cells, clip, column, direction, meter, row, text, type Node } from './meter';
 
 export type CallRecord = ThinkingHarderCall;
 
@@ -23,8 +22,6 @@ const requests = (n: number): string => `${n} request${n === 1 ? '' : 's'}`;
 
 /** `medium → xhigh`; one level when there is no change to show. */
 const change = (from: Effort | null, to: Effort): string => (from === null || from === to ? to : `${from} → ${to}`);
-
-const direction = (from: Effort | null, to: Effort): 'harder' | 'lighter' => (from !== null && rank(to) < rank(from) ? 'lighter' : 'harder');
 
 /** Title, meter and levels on one line; the title is cut before the meter is. */
 function headline(title: string, level: Effort | null, levels: string, columns: number, dim = false): Node {

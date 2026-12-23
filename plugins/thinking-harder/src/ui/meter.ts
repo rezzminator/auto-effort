@@ -24,7 +24,10 @@ export function meter(level: Effort): Node {
 /** The bar of one level alone, in its tone: a request in the session's history. */
 export const bar = (level: Effort): Node => text(BARS[rank(level)]!, { color: TONES[level] });
 
-/** The lit bars as plain text, where a drawing takes no colour (the spinner). */
+/** Which way a move from one level to another thinks; no known start reads as harder. */
+export const direction = (from: Effort | null, to: Effort): 'harder' | 'lighter' => (from !== null && rank(to) < rank(from) ? 'lighter' : 'harder');
+
+/** The lit bars as plain text, where a drawing takes no colour (the spinner, the ask message). */
 export const litBars = (level: Effort): string => BARS.slice(0, LEVELS.indexOf(level) + 1).join('');
 
 // Hand-written: the hooks runtime has no string-width library; the East Asian wide and emoji ranges of a terminal.

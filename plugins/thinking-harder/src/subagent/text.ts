@@ -1,7 +1,9 @@
 // Every text the model reads from this plugin, apart from the tag's deny texts and the
 // Agent tool's description line (effort.ts) and the judge's prompt (judge.ts).
 
+import type { Effort } from '../levels';
 import { checksAgain } from '../text';
+import { direction, litBars } from '../ui/meter';
 
 export const BUTTON_UP =
   'Raise your own reasoning effort one step for your next replies. Use it when you are stuck: a check still fails after your fix, results do not fit your understanding of the code, a sub-task came back red for a reason you did not foresee — or right before a design decision that is hard to undo. Not for routine steps; it makes every later reply slower and costlier. The level then holds, whatever happens, until you call effort_auto.';
@@ -113,14 +115,22 @@ export const askModelText = (model: string): string => `Nothing was sent: you ru
 export const askSentText = (current: string): string => `Asked: your request goes to the loop that spawned you. Your effort stays at ${current} until it answers; keep working.`;
 /** The answer when the plugin's own delivery to `to` failed: an agent that holds SendMessage sends `message` itself; any other is told nobody was. */
 export const askRelayText = (why: string, current: string, to: string, message: string): string =>
-  `thinking-harder: your effort_ask could not be delivered for you (${why}). If you have a SendMessage tool, call it once with to ${JSON.stringify(to)} and, as the whole message, the one line below. Without one your parent was not told, and nothing will change. Either way your effort stays at ${current}; keep working.\n${message}`;
+  `thinking-harder: your effort_ask could not be delivered for you (${why}). If you have a SendMessage tool, call it once with to ${JSON.stringify(to)} and, as the whole message, the text below. Without one your parent was not told, and nothing will change. Either way your effort stays at ${current}; keep working.\n${message}`;
 export const askFailedText = (why: string, current: string): string => `The ask could not be delivered (${why}); nothing changed, and your effort stays at ${current}.`;
 
-/** The message the spawner reads: who asks, from what, for what and why, and the exact call that grants it. */
-export function askMessage(ask: { type: string; name: string | undefined; id: string; current: string; asked: string; reason: string; grantTool: string }): string {
-  const who = ask.name === undefined ? `${ask.type} (agent id ${ask.id})` : `${ask.type} "${ask.name}" (agent id ${ask.id})`;
+/** The message the spawner reads: who asks, from what, for what and why, and the exact call that grants it. Laid out in plain text: the engine draws nothing on a plugin's own prompt. */
+export function askMessage(ask: { type: string; name: string | undefined; id: string; current: Effort; asked: Effort; reason: string; grantTool: string }): string {
+  const who = ask.name === undefined ? ask.type : `${ask.type} "${ask.name}"`;
   const call = `${ask.grantTool}(${JSON.stringify({ agent: ask.id, level: ask.asked })})`;
-  return `thinking-harder: your sub-agent ${who} runs at ${ask.current} reasoning effort and asks for ${ask.asked}. To grant it, call ${call}, loading that tool first if it is not loaded; not answering leaves it at ${ask.current}. Its reason: ${ask.reason}`;
+  return [
+    `🧠 Your sub-agent ${who} asks to think ${direction(ask.current, ask.asked)}`,
+    '',
+    `   ${litBars(ask.current)} ${ask.current}  →  ${litBars(ask.asked)} ${ask.asked}`,
+    `   “${ask.reason}”`,
+    '',
+    `   Grant: call ${call}, loading that tool first if it is not loaded`,
+    `   Leave: do not answer, and it stays at ${ask.current}`,
+  ].join('\n');
 }
 
 export const GRANT_INVALID = "Nothing changed: agent must be a sub-agent's id or name, and level one of low, medium, high, xhigh, max or auto.";

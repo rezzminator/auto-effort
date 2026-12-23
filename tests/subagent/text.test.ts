@@ -59,12 +59,23 @@ describe('announcements', () => {
 describe('effort_ask and effort_grant texts', () => {
   it('the ask message names the agent, its level, the level asked, the reason and the exact grant call', () => {
     const message = askMessage({ type: 'lead', name: 'build-x', id: 'a7', current: 'medium', asked: 'high', reason: 'the schema change touches three services', grantTool: 'mcp__thinking-harder__effort_grant' });
-    expect(message.includes('\n')).toBe(false);
     expect(message).toBe(
-      'thinking-harder: your sub-agent lead "build-x" (agent id a7) runs at medium reasoning effort and asks for high. To grant it, call mcp__thinking-harder__effort_grant({"agent":"a7","level":"high"}), loading that tool first if it is not loaded; not answering leaves it at medium. Its reason: the schema change touches three services',
+      `🧠 Your sub-agent lead "build-x" asks to think harder
+
+   ▁▂ medium  →  ▁▂▄ high
+   “the schema change touches three services”
+
+   Grant: call mcp__thinking-harder__effort_grant({"agent":"a7","level":"high"}), loading that tool first if it is not loaded
+   Leave: do not answer, and it stays at medium`,
     );
     expect(askMessage({ type: 'lead', name: undefined, id: 'a7', current: 'high', asked: 'medium', reason: 'routine now', grantTool: 'effort_grant' })).toBe(
-      'thinking-harder: your sub-agent lead (agent id a7) runs at high reasoning effort and asks for medium. To grant it, call effort_grant({"agent":"a7","level":"medium"}), loading that tool first if it is not loaded; not answering leaves it at high. Its reason: routine now',
+      `🧠 Your sub-agent lead asks to think lighter
+
+   ▁▂▄ high  →  ▁▂ medium
+   “routine now”
+
+   Grant: call effort_grant({"agent":"a7","level":"medium"}), loading that tool first if it is not loaded
+   Leave: do not answer, and it stays at high`,
     );
   });
 
