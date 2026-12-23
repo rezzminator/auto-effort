@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { parseCommand, statusText } from '../plugins/auto-effort/src/command.ts';
-import { Controller } from '../plugins/auto-effort/src/controller.ts';
-import { EMPTY_PERSISTED, markUnsafe } from '../plugins/auto-effort/src/gate.ts';
-import { resolveSettings } from '../plugins/auto-effort/src/settings.ts';
+import { parseCommand, statusText } from '../plugins/thinking-harder/src/command.ts';
+import { Controller } from '../plugins/thinking-harder/src/controller.ts';
+import { EMPTY_PERSISTED, markUnsafe } from '../plugins/thinking-harder/src/gate.ts';
+import { resolveSettings } from '../plugins/thinking-harder/src/settings.ts';
 
-// R11: `/auto-effort [on|off|status]`, plus `set <key> <value>` because a plugin can persist a setting through `$.config.set`.
+// R11: `/thinking-harder [on|off|status]`, plus `set <key> <value>` because a plugin can persist a setting through `$.config.set`.
 describe('parseCommand', () => {
   it.each([
-    ['', { kind: 'status' }],
+    ['', { kind: 'pane' }],
     ['  status ', { kind: 'status' }],
     ['on', { kind: 'on' }],
     ['OFF', { kind: 'off' }],
@@ -22,7 +22,7 @@ describe('parseCommand', () => {
   it.each(['set floor', 'set', 'set nothere 1', 'set failurePatterns x', 'launch'])('refuses %j with a message that teaches the forms', (args) => {
     const parsed = parseCommand(args);
     expect(parsed.kind).toBe('bad');
-    expect('message' in parsed && parsed.message).toContain('/auto-effort [on|off|status]');
+    expect('message' in parsed && parsed.message).toContain('/thinking-harder [on|off|status]');
   });
 });
 
@@ -37,7 +37,7 @@ describe('statusText', () => {
 
   it('shows the level and its source, the gate state of the model and the settings in effect', () => {
     const text = view();
-    expect(text).toContain('auto-effort 0.1.0 · on');
+    expect(text).toContain('thinking-harder 0.1.0 · on');
     expect(text).toContain('level: medium · plan · planning turn');
     expect(text).toContain('model: claude-opus-5-5 · probation (0 of 5 clean switches)');
     expect(text).toContain('floor=low');
@@ -70,10 +70,10 @@ describe('statusText', () => {
     ctl.setEffort({ input: { level: 'medium', reason: 'mechanical rename' }, agent: false });
     ctl.setEnabled(false);
     const off = statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' });
-    expect(off).toContain("main chat's own level: medium · kept while auto-effort is off until this turn ends · mechanical rename");
+    expect(off).toContain("main chat's own level: medium · kept while Thinking Harder is off until this turn ends · mechanical rename");
     ctl.restoreSession({ enabled: true, pin: 'low', override: { level: 'medium', reason: 'mechanical rename', turnId: 't1' } });
     const pinned = statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' });
-    expect(pinned).toContain('level: low · pin · you set /effort; /effort auto or /auto-effort on resumes automatic effort');
+    expect(pinned).toContain('level: low · pin · you set /effort; /effort auto or /thinking-harder on resumes automatic effort');
     expect(pinned).toContain("main chat's own level: medium · kept behind your /effort pin until this turn ends · mechanical rename");
     ctl.restoreSession({ enabled: true, pin: null, override: null });
     expect(statusText({ view: ctl.view(), settings, errors: [], version: '0.1.0', settingsFrom: 'live' })).not.toContain("main chat's own level");
@@ -92,8 +92,8 @@ describe('statusText', () => {
 
   it('names the pluginConfigs key to edit and the set command', () => {
     const text = view();
-    expect(text).toContain('pluginConfigs["auto-effort@');
-    expect(text).toContain('/auto-effort set <key> <value>');
+    expect(text).toContain('pluginConfigs["thinking-harder@');
+    expect(text).toContain('/thinking-harder set <key> <value>');
   });
 
   it('lists the option errors and a cache mark with the way to clear it', () => {
@@ -101,12 +101,12 @@ describe('statusText', () => {
     const text = view({ floor: 'nope' }, marked);
     expect(text).toContain('"floor"');
     expect(text).toContain('model: claude-opus-5-5 · unsafe');
-    expect(text).toContain('/auto-effort clear claude-opus-5-5');
+    expect(text).toContain('/thinking-harder clear claude-opus-5-5');
   });
 
   it('shows a cache mark whose ratio was not kept as unknown', () => {
     const marked = markUnsafe(EMPTY_PERSISTED, 'claude-opus-5-5', { at: '2026-10-11T12:00:00Z', ratio: null, prevPrompt: 0, cacheRead: 0, from: 'high', to: 'medium', fails: 2 });
-    expect(view({}, marked).split('\n')).toContain('model: claude-opus-5-5 · unsafe · cache read unknown of what the previous request cached at 2026-10-11T12:00:00Z; checks again at 2026-10-11T14:00:00.000Z; /auto-effort clear claude-opus-5-5 turns it back on');
+    expect(view({}, marked).split('\n')).toContain('model: claude-opus-5-5 · unsafe · cache read unknown of what the previous request cached at 2026-10-11T12:00:00Z; checks again at 2026-10-11T14:00:00.000Z; /thinking-harder clear claude-opus-5-5 turns it back on');
     expect(view({}, marked, Date.parse('2026-10-11T14:00:00Z')).split('\n')).toContain('model: claude-opus-5-5 · recheck · cache read unknown of what the previous request cached at 2026-10-11T12:00:00Z; the next effort change checks again');
   });
 });

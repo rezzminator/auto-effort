@@ -4,8 +4,15 @@ All notable changes to this plugin are recorded here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- The effort is drawn: one five-bar meter in the level's colour and word on the effort tools' calls, a card for an ask one agent sends another, a line above the prompt while something is live, the spinner during a raise, and a pane. Bare `/thinking-harder` now opens and closes that pane where the surface has panes; `/thinking-harder status` answers in text. The icon is the meter.
+
 ### Changed
 
+- Sub-agents: `effort_ask` works for every running sub-agent, not only one whose definition turns on `effortControl`, and one call is enough: the plugin carries the ask to the loop that spawned the agent, the main chat included, whether that loop is busy or idle, once even across a plugin reload. The agent's own SendMessage is only the fallback when that delivery fails. The tool is loaded up front in every sub-agent, with a shorter description. An ask on a model the `models` setting leaves out is refused naming the model and the setting. A granted level and an open ask survive a plugin reload. The decision log gains `ask-sent` rows.
+- **Breaking: the plugin `auto-effort` is now `thinking-harder`, shown as Thinking Harder.** The command is `/thinking-harder`, the tools are `mcp__thinking-harder__*`, the variables `THINKING_HARDER_*`, the folders `~/.local/state/thinking-harder/` and `{PLUGIN_LOG_DIR}/thinking-harder/`, the state file `version` 4 with the keeper argument `thinking-harder-keeper`, the repository `rezzminator/thinking-harder`, the release tags `thinking-harder--vX.Y.Z`. `effortControl` and the `[effort: x]` tag are unchanged.
+- **To migrate:** an installed `auto-effort@professor` updates to a shim that installs `thinking-harder@professor`, keeps your options and removes itself; run `/reload-plugins`. Old folders move at load, `AUTO_EFFORT_*` variables are still read where the new one is unset (one notice a session), options saved for `auto-effort` still apply, and the model marks and a resumed chat's on/off and pin are read from the old name. Rename your variables, name `mcp__thinking-harder__` where an agent lists the old tools, and point a status line at the new state file (README, Renamed from auto-effort).
 - The state file keeper is a `/bin/bash` process that waits without starting any process, in place of a `sleep` every two seconds per chat. It needs `/bin/bash`; `/doctor` reports a machine without one.
 - Development needs Node 22.12 or newer: vitest 5 and TypeScript 7.
 

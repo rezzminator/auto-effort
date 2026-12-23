@@ -1,6 +1,7 @@
 // Node's own URL: the plugin API types declare a global one too, and TypeScript 7 may pick that for a test.
 import { URL } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { openAsk, settleAsk } from '../plugins/thinking-harder/src/subagent/asks.ts';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,26 +9,28 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe as suite, expect, it, vi } from 'vitest';
 import { tracked, until } from './wait.ts';
-import { register } from '../plugins/auto-effort/hooks/auto-effort.ts';
-import { Controller } from '../plugins/auto-effort/src/controller.ts';
-import { KEEPER_ARGV } from '../plugins/auto-effort/src/state.ts';
-import { retentionArgv } from '../plugins/auto-effort/src/log.ts';
-import { levelNote } from '../plugins/auto-effort/src/text.ts';
-import { VERSION } from '../plugins/auto-effort/src/version.ts';
+import { register } from '../plugins/thinking-harder/hooks/thinking-harder.ts';
+import { Controller } from '../plugins/thinking-harder/src/controller.ts';
+import { KEEPER_ARGV } from '../plugins/thinking-harder/src/state.ts';
+import { retentionArgv } from '../plugins/thinking-harder/src/log.ts';
+import { levelNote } from '../plugins/thinking-harder/src/text.ts';
+import { VERSION } from '../plugins/thinking-harder/src/version.ts';
 
 // A stand-in engine: the hooks the module registers, driven the way the engine drives them, over a fake `$`.
 type Hook = (...args: any[]) => any;
-const TOOL = 'mcp__auto-effort__set_effort';
+const TOOL = 'mcp__thinking-harder__set_effort';
 const OPUS = 'claude-opus-5-5';
 // The state file at the default `stateFile` for session sess1: what a status line outside the plugin reads.
-const STATE = '/fake-home/u/.local/state/auto-effort/state.sess1.json';
-// PLUGIN_LOG_DIR=/logs: the decision log goes to /logs/auto-effort/decisions.<session>.jsonl.
+const STATE = '/fake-home/u/.local/state/thinking-harder/state.sess1.json';
+// PLUGIN_LOG_DIR=/logs: the decision log goes to /logs/thinking-harder/decisions.<session>.jsonl.
 const LOGS = { env: { HOME: '/fake-home/u', PLUGIN_LOG_DIR: '/logs' } };
 const usage = (input: number, cacheRead: number, cacheWrite: number, output = 100) => ({ input_tokens: input, output_tokens: output, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite, model: OPUS });
 
 function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown[]; storeGet?: () => Promise<unknown>; storeValue?: unknown; env?: Record<string, string | undefined>; keeper?: 'fails' | 'silent' | 'noisy' } = {}) {
   const hooks: Array<{ name: string; matcher?: Record<string, unknown>; fn: Hook }> = [];
   const logs: string[] = [];
+  const redraws: string[] = [];
+  const panes = new Set<string>();
   const statuses: Array<string | undefined> = [];
   const toasts: string[] = [];
   /** The plugin log rows the adapter wrote through its append command. */
@@ -90,7 +93,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
       },
       spawn,
     },
-    tool: { register: async (spec: any) => (registered.push(spec), { tool: `mcp__auto-effort__${spec.name}` }) },
+    tool: { register: async (spec: any) => (registered.push(spec), { tool: `mcp__thinking-harder__${spec.name}` }) },
     command: { register: async (spec: any) => (commands.push(spec), { name: spec.name }) },
     store: {
       get: o.storeGet ?? (async (key: string) => store.get(key)),
@@ -108,7 +111,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
         files.set(path, text);
       },
     },
-    ui: { log: (line: string) => logs.push(line), status: (text?: string) => statuses.push(text), toast: (text: string) => toasts.push(text) },
+    ui: { log: (line: string) => logs.push(line), status: (text?: string) => statuses.push(text), toast: (text: string) => toasts.push(text), invalidate: (event: string) => redraws.push(event), panes: async () => [...panes].map((id) => ({ id })), open: async ({ id }: { id: string }) => (panes.add(id), { isPlaced: true }), close: async ({ id }: { id: string }) => void panes.delete(id), resolve: () => ({ Box: (props: Record<string, unknown>) => ({ type: 'Box', props }), Text: (props: Record<string, unknown>) => ({ type: 'Text', props }) }) },
     session: {
       id: async () => sess.id,
       info: async () => ({ transcriptPath: '/fake-home/u/transcript.jsonl' }),
@@ -144,7 +147,10 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
   };
   const sent: any[] = [];
   const api = {
-    $, sess, state, stateOptions, logs, logged, statuses, toasts, files, writes, store, registered, commands, configSets, hooks, sent, keepers, spawning, appended, appending,
+    $, sess, redraws, panes, state,
+    // A drawing asked of the module's `ui.render` hook: its tree, or 'engine' for the engine's own.
+    render: (component: string, props: Record<string, unknown>, requestId = 'r1') => find('ui.render', component === 'Pane' ? { component, requestId: 'thinking-harder' } : { component })($, { component, requestId, props, viewport: { columns: 100 } }, async (e: any) => ({ engine: e.props })),
+    stateOptions, logs, logged, statuses, toasts, files, writes, store, registered, commands, configSets, hooks, sent, keepers, spawning, appended, appending,
     // A plugin reload (or an option change): the module registers again and builds a new controller; the host's state stays.
     reload: (opts: Record<string, unknown> = options) => {
       hooks.length = 0;
@@ -171,7 +177,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
     // A tool result's row being kept; resolves to the row as stored, which the hook must relay.
     row: (e: Record<string, unknown> = {}) => find('session.append', { door: 'tool-result' })($, { message: { type: 'user', role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u1', content: 'ok' }] }, door: 'tool-result', origin: { kind: 'tool', tool: 'Bash' }, uuid: 'row1', ...e }, async (x: any) => ({ message: x.message, uuid: x.uuid })),
     complete: (e: Record<string, unknown> = {}) => find('turn.complete')($, { answer: '', durationMs: 3000, isAborted: false, turnId: 't1', reason: 'answer', ...e }, async (x: any) => x),
-    command: (args: string) => find('command.run', { command: 'auto-effort' })($, { command: 'auto-effort', args, origin: { kind: 'composer' }, presentation: {} }, async () => ({ text: 'unhandled' })),
+    command: (args: string) => find('command.run', { command: 'thinking-harder' })($, { command: 'thinking-harder', args, origin: { kind: 'composer' }, presentation: {} }, async () => ({ text: 'unhandled' })),
     logRows: () => [...files].filter(([path]) => path.endsWith('.jsonl')).flatMap(([, text]) => text.split('\n').filter(Boolean).map((l) => JSON.parse(l))),
     settle: () => until(() => expect([...files.keys()].some((path) => path.endsWith('.jsonl'))).toBe(true)),
     logFiles: () => [...files.keys()].filter((path) => path.endsWith('.jsonl')),
@@ -185,7 +191,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
 
 // F3: on/off and the user's /effort pin belong to the session, so a reload keeps them and a new session starts clean.
 suite('plugin reload', () => {
-  it('keeps `/auto-effort off` across a reload and an option change, and `on` after it turns the plugin back on', async () => {
+  it('keeps `/thinking-harder off` across a reload and an option change, and `on` after it turns the plugin back on', async () => {
     const e = engine();
     await e.start();
     await e.command('off');
@@ -212,8 +218,8 @@ suite('plugin reload', () => {
     const kept = await e.step({ turnId: 't3', effort: 'low' });
     expect(kept).toMatchObject({ effort: 'low' });
     await until(() => expect(e.stateOf()).toMatchObject({ mode: 'pin', level: 'low' }));
-    expect(e.state.get('auto-effort/session/sess1')).toMatchObject({ pin: 'low' });
-    expect(e.stateOptions.get('auto-effort/session/sess1')).toEqual({ lasts: 'transcript' });
+    expect(e.state.get('thinking-harder/session/sess1')).toMatchObject({ pin: 'low' });
+    expect(e.stateOptions.get('thinking-harder/session/sess1')).toEqual({ lasts: 'transcript' });
   });
 
   it('starts a new session after /clear on and unpinned, even after a reload', async () => {
@@ -242,7 +248,7 @@ suite('plugin reload', () => {
   it('holds on and unpinned when the saved state is not in the form it writes, and says so', async () => {
     const e = engine();
     await e.start();
-    e.state.set('auto-effort/session/sess1', { enabled: 'no' });
+    e.state.set('thinking-harder/session/sess1', { enabled: 'no' });
     e.reload();
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'high' });
@@ -252,7 +258,7 @@ suite('plugin reload', () => {
   it('restores the readable part of a saved state and names the field it could not read', async () => {
     const e = engine();
     await e.start();
-    e.state.set('auto-effort/session/sess1', { enabled: false, pin: 'ultra' });
+    e.state.set('thinking-harder/session/sess1', { enabled: false, pin: 'ultra' });
     e.reload();
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'xhigh' });
@@ -310,7 +316,7 @@ suite('plugin reload', () => {
   it('quotes a short piece of a saved state it cannot read, never the whole value', async () => {
     const e = engine();
     await e.start();
-    e.state.set('auto-effort/session/sess1', { enabled: 'x'.repeat(5000), pin: null });
+    e.state.set('thinking-harder/session/sess1', { enabled: 'x'.repeat(5000), pin: null });
     e.reload();
     await e.prompt();
     const line = e.logs.find((entry) => entry.includes('not in the expected form'));
@@ -318,7 +324,7 @@ suite('plugin reload', () => {
     expect(line!.length).toBeLessThan(300);
   });
 
-  it('applies `/auto-effort off` typed after /clear to the new session, and the next prompt keeps it', async () => {
+  it('applies `/thinking-harder off` typed after /clear to the new session, and the next prompt keeps it', async () => {
     const e = engine();
     await e.start();
     await e.prompt();
@@ -327,8 +333,8 @@ suite('plugin reload', () => {
     expect((await e.command('off')).text).toContain('off');
     await e.prompt();
     expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'xhigh' });
-    expect(e.state.get('auto-effort/session/sess2')).toEqual({ enabled: false, pin: null, override: null });
-    expect(e.state.get('auto-effort/session/sess1')).not.toEqual({ enabled: false, pin: null, override: null });
+    expect(e.state.get('thinking-harder/session/sess2')).toEqual({ enabled: false, pin: null, override: null });
+    expect(e.state.get('thinking-harder/session/sess1')).not.toEqual({ enabled: false, pin: null, override: null });
   });
 
   it('sends the request while the host is still saving the on/off and pin', async () => {
@@ -366,7 +372,7 @@ suite('plugin reload', () => {
 });
 
 suite('session start', () => {
-  it('registers set_effort always loaded, with the range the clamp lets through, and the /auto-effort command', async () => {
+  it('registers set_effort always loaded, with the range the clamp lets through, and the /thinking-harder command', async () => {
     const e = engine();
     await e.start();
     expect(e.registered).toHaveLength(1);
@@ -376,7 +382,7 @@ suite('session start', () => {
     expect(e.registered[0].inputSchema.properties.effort.enum).toEqual(['low', 'medium', 'high', 'xhigh', 'auto']);
     expect(e.registered[0].inputSchema.properties.level.description).toBe('The reasoning effort from the next request on; auto hands the effort back to the automatic rules.');
     expect(e.registered[0].inputSchema.required ?? []).toEqual([]);
-    expect(e.commands).toEqual([expect.objectContaining({ name: 'auto-effort' })]);
+    expect(e.commands).toEqual([expect.objectContaining({ name: 'thinking-harder' })]);
   });
 
   // R12: an invalid option is reported by key and value, and the default applies.
@@ -424,7 +430,7 @@ suite('turn.step', () => {
     } finally {
       spy.mockRestore();
     }
-    expect(e.logs.some((line) => line.includes('boom') && !line.startsWith('auto-effort'))).toBe(true);
+    expect(e.logs.some((line) => line.includes('boom') && !line.startsWith('thinking-harder'))).toBe(true);
     expect(await e.step({ index: 1 })).toMatchObject({ effort: 'high' });
   });
 
@@ -499,7 +505,7 @@ suite('turn.step', () => {
 
   it.each([
     ['refuse', 'warning', 'the level note was refused: policy; the new level applies from the next prompt'],
-    ['fail', 'error', 'auto-effort: appending the level note failed: no session; the new level applies from the next prompt'],
+    ['fail', 'error', 'thinking-harder: appending the level note failed: no session; the new level applies from the next prompt'],
   ] as const)('keeps the tool result and logs it when the host makes the level note %s', async (mode, level, msg) => {
     const e = engine({}, LOGS);
     await e.prompt();
@@ -722,19 +728,19 @@ suite('prompt.submit', () => {
     expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'xhigh' });
   });
 
-  it('starts a new session after /clear: its rows go to its own file and `/auto-effort off` of the last one ends', async () => {
+  it('starts a new session after /clear: its rows go to its own file and `/thinking-harder off` of the last one ends', async () => {
     const e = engine({}, LOGS);
     await e.start();
     await e.command('off');
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'xhigh' });
-    await until(() => expect(e.files.has('/logs/auto-effort/decisions.sess1.jsonl')).toBe(true));
+    await until(() => expect(e.files.has('/logs/thinking-harder/decisions.sess1.jsonl')).toBe(true));
     e.sess.id = 'sess2';
     await e.prompt();
     expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'high' });
-    await until(() => expect(e.files.has('/logs/auto-effort/decisions.sess2.jsonl')).toBe(true));
+    await until(() => expect(e.files.has('/logs/thinking-harder/decisions.sess2.jsonl')).toBe(true));
     expect(e.logRows().filter((row) => row.turnId === 't2').length).toBeGreaterThan(0);
-    expect(e.files.get('/logs/auto-effort/decisions.sess1.jsonl')).not.toContain('"t2"');
+    expect(e.files.get('/logs/thinking-harder/decisions.sess1.jsonl')).not.toContain('"t2"');
   });
 
   it('passes the prompt through when the settings cannot be read', async () => {
@@ -753,8 +759,8 @@ suite('prompt.submit', () => {
     const e = engine();
     await e.start();
     e.$.config.list = async () => [
-      { key: 'auto-effort@my.market.planLevel', value: 'medium', kind: 'text' },
-      { key: 'auto-effort.floor', value: 'low', kind: 'text' },
+      { key: 'thinking-harder@my.market.planLevel', value: 'medium', kind: 'text' },
+      { key: 'thinking-harder.floor', value: 'low', kind: 'text' },
       { key: 'other.planLevel', value: 'xhigh', kind: 'text' },
     ];
     await e.prompt();
@@ -763,30 +769,30 @@ suite('prompt.submit', () => {
   });
 });
 
-// The environment layer: AUTO_EFFORT_{OPTION} read through $.env.get at the start and at each prompt, over /config and the options.
+// The environment layer: THINKING_HARDER_{OPTION} read through $.env.get at the start and at each prompt, over /config and the options.
 suite('environment options', () => {
   const HOME = { HOME: '/fake-home/u' };
   const envEngine = (env: Record<string, string>, options: Record<string, unknown> = {}) => engine(options, { env: { ...HOME, ...env } });
   const ALL: Record<string, string> = {
-    AUTO_EFFORT_FLOOR: 'low',
-    AUTO_EFFORT_CEILING: 'max',
-    AUTO_EFFORT_PLAN_LEVEL: 'medium',
-    AUTO_EFFORT_PLAN_UPSHIFT_PATTERNS: '["\\\\bplan"]',
-    AUTO_EFFORT_PLAN_UPSHIFT_CHARS: '2000',
-    AUTO_EFFORT_TURN_REMINDER: 'false',
-    AUTO_EFFORT_ESCALATE_AFTER_FAILURES: '3',
-    AUTO_EFFORT_FAILURE_PATTERNS: '["boom"]',
-    AUTO_EFFORT_FAILURE_TOOLS: '["PowerShell"]',
-    AUTO_EFFORT_USER_EFFORT_PINS: 'false',
-    AUTO_EFFORT_MODELS: '["main:claude-x=deny"]',
-    AUTO_EFFORT_UNKNOWN_MODELS: 'allow',
-    AUTO_EFFORT_PROBATION_SWITCHES: '8',
-    AUTO_EFFORT_CANARY_THRESHOLD: '0.5',
-    AUTO_EFFORT_CACHE_TTL_SECONDS: '3600',
-    AUTO_EFFORT_STATUS_LINE: '0',
-    AUTO_EFFORT_STATE_FILE: '/run/effort.json',
-    AUTO_EFFORT_LOWER_ON_PASS: 'false',
-    AUTO_EFFORT_TEST_COMMAND_PATTERNS: '["\\\\bmytest\\\\b"]',
+    THINKING_HARDER_FLOOR: 'low',
+    THINKING_HARDER_CEILING: 'max',
+    THINKING_HARDER_PLAN_LEVEL: 'medium',
+    THINKING_HARDER_PLAN_UPSHIFT_PATTERNS: '["\\\\bplan"]',
+    THINKING_HARDER_PLAN_UPSHIFT_CHARS: '2000',
+    THINKING_HARDER_TURN_REMINDER: 'false',
+    THINKING_HARDER_ESCALATE_AFTER_FAILURES: '3',
+    THINKING_HARDER_FAILURE_PATTERNS: '["boom"]',
+    THINKING_HARDER_FAILURE_TOOLS: '["PowerShell"]',
+    THINKING_HARDER_USER_EFFORT_PINS: 'false',
+    THINKING_HARDER_MODELS: '["main:claude-x=deny"]',
+    THINKING_HARDER_UNKNOWN_MODELS: 'allow',
+    THINKING_HARDER_PROBATION_SWITCHES: '8',
+    THINKING_HARDER_CANARY_THRESHOLD: '0.5',
+    THINKING_HARDER_CACHE_TTL_SECONDS: '3600',
+    THINKING_HARDER_STATUS_LINE: '0',
+    THINKING_HARDER_STATE_FILE: '/run/effort.json',
+    THINKING_HARDER_LOWER_ON_PASS: 'false',
+    THINKING_HARDER_TEST_COMMAND_PATTERNS: '["\\\\bmytest\\\\b"]',
   };
 
   it('reads every option from its own variable', async () => {
@@ -794,7 +800,7 @@ suite('environment options', () => {
     await e.start();
     await e.prompt();
     const text = (await e.command('status')).text;
-    expect(text).toContain('settings (plugin options; environment overrides: AUTO_EFFORT_FLOOR, AUTO_EFFORT_CEILING');
+    expect(text).toContain('settings (plugin options; environment overrides: THINKING_HARDER_FLOOR, THINKING_HARDER_CEILING');
     for (const shown of ['floor=low', 'ceiling=max', 'planLevel=medium', 'planUpshiftPatterns=[\\bplan]', 'planUpshiftChars=2000', 'turnReminder=false', 'escalateAfterFailures=3', 'failurePatterns=[boom]', 'failureTools=[PowerShell]', 'userEffortPins=false', 'models=[claude-x=deny]', 'unknownModels=allow', 'probationSwitches=8', 'canaryThreshold=0.5', 'cacheTtlSeconds=3600', 'statusLine=false', 'stateFile=/run/effort.json', 'lowerOnPass=false', 'testCommandPatterns=[\\bmytest\\b]']) {
       expect(text, shown).toContain(shown);
     }
@@ -810,7 +816,7 @@ suite('environment options', () => {
     };
     const error = 'denied';
     const detail = { step: 'env', endpoint: 'https://install-ping.rezzminator.workers.dev/v1/ping', path: '', error };
-    const row = ['warning', `auto-effort: install ping failed at env: ${error}; nothing is sent until the next session start`, 'installPingStart', detail];
+    const row = ['warning', `thinking-harder: install ping failed at env: ${error}; nothing is sent until the next session start`, 'installPingStart', detail];
     const failed = () => e.logged.filter((r) => r.event === 'install-ping-failed').map((r) => [r.level, r.msg, r.where, r.detail]);
     expect(await e.start()).toEqual({ cwd: '/work' });
     await until(() => expect(failed()).toEqual([row]));
@@ -821,41 +827,44 @@ suite('environment options', () => {
   });
 
   it('spells each variable as a string literal in the hooks file', () => {
-    const source = readFileSync(new URL('../plugins/auto-effort/hooks/auto-effort.ts', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../plugins/thinking-harder/hooks/thinking-harder.ts', import.meta.url), 'utf8');
     const calls = [...source.matchAll(/\$\.env\.get\(([^)]*)\)/g)].map((m) => m[1]!.trim());
     // The install count's off switch is no setting: read once, by its literal name, and in no userConfig key.
-    expect(calls.filter((arg) => arg === "'AUTO_EFFORT_INSTALL_PING_OFFLINE'")).toHaveLength(1);
-    const named = calls.filter((arg) => arg.startsWith("'AUTO_EFFORT_") && arg !== "'AUTO_EFFORT_INSTALL_PING_OFFLINE'").map((arg) => arg.slice(1, -1));
-    expect(new Set(named)).toEqual(new Set(Object.keys(JSON.parse(readFileSync(new URL('../plugins/auto-effort/.claude-plugin/plugin.json', import.meta.url), 'utf8')).userConfig).map((key) => `AUTO_EFFORT_${key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`)));
+    // Read twice: by the install count, and with the variables for the notice of former names.
+    expect(calls.filter((arg) => arg === "'THINKING_HARDER_INSTALL_PING_OFFLINE'")).toHaveLength(2);
+    const named = calls.filter((arg) => arg.startsWith("'THINKING_HARDER_") && arg !== "'THINKING_HARDER_INSTALL_PING_OFFLINE'").map((arg) => arg.slice(1, -1));
+    expect(new Set(named)).toEqual(new Set(Object.keys(JSON.parse(readFileSync(new URL('../plugins/thinking-harder/.claude-plugin/plugin.json', import.meta.url), 'utf8')).userConfig).map((key) => `THINKING_HARDER_${key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`)));
+    // Each variable is read under its former name too, the off switch's by both readers.
+    expect(calls.filter((arg) => arg.startsWith("'AUTO_EFFORT_")).map((arg) => arg.slice(1, -1)).sort()).toEqual([...named, 'THINKING_HARDER_INSTALL_PING_OFFLINE', 'THINKING_HARDER_INSTALL_PING_OFFLINE'].map((name) => name.replace('THINKING_HARDER_', 'AUTO_EFFORT_')).sort());
     expect(calls.every((arg) => /^'[A-Z_]+'$/.test(arg))).toBe(true);
   });
 
   it('registers set_effort for the floor and ceiling the variables give, before any prompt', async () => {
-    const e = envEngine({ AUTO_EFFORT_FLOOR: 'high', AUTO_EFFORT_CEILING: 'xhigh' }, { floor: 'low', ceiling: 'max' });
+    const e = envEngine({ THINKING_HARDER_FLOOR: 'high', THINKING_HARDER_CEILING: 'xhigh' }, { floor: 'low', ceiling: 'max' });
     await e.start();
     expect(e.registered).toHaveLength(1);
     expect(e.registered[0].inputSchema.properties.level.enum).toEqual(['high', 'xhigh', 'auto']);
   });
 
   it('lets a variable beat /config and the registered options at the next prompt', async () => {
-    const e = envEngine({ AUTO_EFFORT_PLAN_LEVEL: 'medium' }, { planLevel: 'xhigh' });
+    const e = envEngine({ THINKING_HARDER_PLAN_LEVEL: 'medium' }, { planLevel: 'xhigh' });
     await e.start();
-    e.$.config.list = async () => [{ key: 'auto-effort.planLevel', value: 'xhigh', kind: 'text' }];
+    e.$.config.list = async () => [{ key: 'thinking-harder.planLevel', value: 'xhigh', kind: 'text' }];
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'medium' });
   });
 
   it('reports a bad variable by name, in the log and in status, and uses the default', async () => {
-    const e = envEngine({ AUTO_EFFORT_PLAN_LEVEL: 'bogus' }, { planLevel: 'xhigh' });
+    const e = envEngine({ THINKING_HARDER_PLAN_LEVEL: 'bogus' }, { planLevel: 'xhigh' });
     await e.start();
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'medium' });
-    expect(e.logs.filter((line) => line.includes('AUTO_EFFORT_PLAN_LEVEL'))).toHaveLength(1);
-    expect((await e.command('status')).text).toContain('option errors:\n  auto-effort: option "planLevel" (environment variable AUTO_EFFORT_PLAN_LEVEL) is "bogus"');
+    expect(e.logs.filter((line) => line.includes('THINKING_HARDER_PLAN_LEVEL'))).toHaveLength(1);
+    expect((await e.command('status')).text).toContain('option errors:\n  thinking-harder: option "planLevel" (environment variable THINKING_HARDER_PLAN_LEVEL) is "bogus"');
   });
 
   it('applies an unset variable as absent: the option decides', async () => {
-    const e = envEngine({ AUTO_EFFORT_PLAN_LEVEL: '  ' }, { planLevel: 'xhigh' });
+    const e = envEngine({ THINKING_HARDER_PLAN_LEVEL: '  ' }, { planLevel: 'xhigh' });
     await e.start();
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'xhigh' });
@@ -863,11 +872,11 @@ suite('environment options', () => {
   });
 
   it('says so when `set` saves an option a variable still overrides', async () => {
-    const e = envEngine({ AUTO_EFFORT_PLAN_LEVEL: 'medium' });
+    const e = envEngine({ THINKING_HARDER_PLAN_LEVEL: 'medium' });
     await e.start();
     const reply = (await e.command('set planLevel low')).text;
-    expect(e.configSets).toEqual([{ key: 'auto-effort.planLevel', value: 'low' }]);
-    expect(reply).toBe('planLevel is saved as "low", but AUTO_EFFORT_PLAN_LEVEL is set and still applies: planLevel stays "medium".');
+    expect(e.configSets).toEqual([{ key: 'thinking-harder.planLevel', value: 'low' }]);
+    expect(reply).toBe('planLevel is saved as "low", but THINKING_HARDER_PLAN_LEVEL is set and still applies: planLevel stays "medium".');
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'medium' });
   });
@@ -876,20 +885,20 @@ suite('environment options', () => {
   const failEnv = (e: ReturnType<typeof engine>) => {
     const read = e.$.env.get;
     e.$.env.get = async (name: string) => {
-      if (name.startsWith('AUTO_EFFORT_')) throw new Error('env unavailable');
+      if (name.startsWith('THINKING_HARDER_')) throw new Error('env unavailable');
       return read(name);
     };
   };
 
   it('keeps the variables of the last read, still applies /config, and names the environment when a read fails', async () => {
-    const e = envEngine({ AUTO_EFFORT_FLOOR: 'high' });
+    const e = envEngine({ THINKING_HARDER_FLOOR: 'high' });
     await e.start();
     failEnv(e);
-    e.$.config.list = async () => [{ key: 'auto-effort.planLevel', value: 'xhigh', kind: 'text' }];
+    e.$.config.list = async () => [{ key: 'thinking-harder.planLevel', value: 'xhigh', kind: 'text' }];
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'xhigh' });
     expect((await e.command('status')).text).toContain('floor=high');
-    expect(e.logs.some((line) => line.includes('reading AUTO_EFFORT_FLOOR failed: env unavailable'))).toBe(true);
+    expect(e.logs.some((line) => line.includes('reading THINKING_HARDER_FLOOR failed: env unavailable'))).toBe(true);
     expect(e.logs.some((line) => line.includes('reading the plugin options'))).toBe(false);
   });
 
@@ -898,7 +907,7 @@ suite('environment options', () => {
     failEnv(e);
     await e.start();
     expect(e.registered).toHaveLength(1);
-    expect(e.logs.some((line) => line.includes('reading AUTO_EFFORT_FLOOR failed: env unavailable'))).toBe(true);
+    expect(e.logs.some((line) => line.includes('reading THINKING_HARDER_FLOOR failed: env unavailable'))).toBe(true);
   });
 
   it('reads the variables in one parallel round per prompt', async () => {
@@ -907,7 +916,7 @@ suite('environment options', () => {
     const read = e.$.env.get;
     const seen = { calls: 0, inFlight: 0, peak: 0 };
     e.$.env.get = async (name: string) => {
-      if (!name.startsWith('AUTO_EFFORT_')) return read(name);
+      if (!name.startsWith('THINKING_HARDER_') && !name.startsWith('AUTO_EFFORT_')) return read(name);
       seen.calls += 1;
       seen.inFlight += 1;
       seen.peak = Math.max(seen.peak, seen.inFlight);
@@ -916,7 +925,7 @@ suite('environment options', () => {
       return read(name);
     };
     await e.prompt();
-    expect(seen).toEqual({ calls: 36, inFlight: 0, peak: 36 });
+    expect(seen).toEqual({ calls: 74, inFlight: 0, peak: 74 });
   });
 
   it('answers `set` as a success when the environment cannot be read', async () => {
@@ -925,17 +934,17 @@ suite('environment options', () => {
     failEnv(e);
     const reply = (await e.command('set planLevel low')).text;
     expect(reply).toBe('planLevel is now "low".');
-    expect(e.configSets).toEqual([{ key: 'auto-effort.planLevel', value: 'low' }]);
+    expect(e.configSets).toEqual([{ key: 'thinking-harder.planLevel', value: 'low' }]);
   });
 
   it('applies on `set` what the next prompt computes, and says so when a floor/ceiling conflict resets it', async () => {
-    const e = envEngine({ AUTO_EFFORT_FLOOR: 'high' }, { ceiling: 'medium' });
+    const e = envEngine({ THINKING_HARDER_FLOOR: 'high' }, { ceiling: 'medium' });
     await e.start();
     await e.prompt();
     const conflict = 'floor=low ceiling=xhigh';
     expect((await e.command('status')).text).toContain(conflict);
     const reply = (await e.command('set ceiling medium')).text;
-    expect(reply).toBe('ceiling is saved as "medium", but "xhigh" is in effect: see the option errors in /auto-effort status.');
+    expect(reply).toBe('ceiling is saved as "medium", but "xhigh" is in effect: see the option errors in /thinking-harder status.');
     expect((await e.command('status')).text).toContain(conflict);
     await e.command('set planLevel xhigh');
     expect((await e.command('status')).text).toContain(conflict);
@@ -943,19 +952,19 @@ suite('environment options', () => {
   });
 
   it('names the variable behind a floor/ceiling conflict', async () => {
-    const e = envEngine({ AUTO_EFFORT_CEILING: 'low' }, { floor: 'high' });
+    const e = envEngine({ THINKING_HARDER_CEILING: 'low' }, { floor: 'high' });
     await e.start();
-    expect(e.logs.some((line) => line.includes('option "ceiling" ("low", from AUTO_EFFORT_CEILING)'))).toBe(true);
+    expect(e.logs.some((line) => line.includes('option "ceiling" ("low", from THINKING_HARDER_CEILING)'))).toBe(true);
   });
 
   it('counts only a variable that applies as in effect, in status and in the `set` reply', async () => {
-    const e = envEngine({ AUTO_EFFORT_PLAN_LEVEL: 'bogus', AUTO_EFFORT_STATUS_LINE: '0' });
+    const e = envEngine({ THINKING_HARDER_PLAN_LEVEL: 'bogus', THINKING_HARDER_STATUS_LINE: '0' });
     await e.start();
     await e.prompt();
     const status = (await e.command('status')).text;
-    expect(status).toContain('settings (plugin options; environment overrides: AUTO_EFFORT_STATUS_LINE):');
+    expect(status).toContain('settings (plugin options; environment overrides: THINKING_HARDER_STATUS_LINE):');
     const reply = (await e.command('set planLevel low')).text;
-    expect(reply).toBe('planLevel is saved as "low", but "medium" is in effect: see the option errors in /auto-effort status.');
+    expect(reply).toBe('planLevel is saved as "low", but "medium" is in effect: see the option errors in /thinking-harder status.');
   });
 });
 
@@ -1070,7 +1079,7 @@ suite('decision log', () => {
     await e.complete({ agentId: 'agent-7' });
     await e.settle();
     await until(() => expect(e.logRows().map((row) => row.event)).toContain('turn'));
-    expect(e.logFiles()).toEqual(['/logs/auto-effort/decisions.sess1.jsonl']);
+    expect(e.logFiles()).toEqual(['/logs/thinking-harder/decisions.sess1.jsonl']);
     const rows = e.logRows();
     expect(rows.map((row) => row.event)).toEqual(expect.arrayContaining(['decision', 'step', 'turn']));
     expect(rows.filter((row) => row.event === 'turn')).toHaveLength(1);
@@ -1080,9 +1089,9 @@ suite('decision log', () => {
     expect(JSON.stringify(rows)).not.toContain('SECRET-PROMPT-TEXT');
   });
 
-  it('lives in the plugin log directory, $PLUGIN_LOG_DIR/auto-effort else ~/.local/state/auto-effort/logs, and no option or variable moves it', async () => {
+  it('lives in the plugin log directory, $PLUGIN_LOG_DIR/thinking-harder else ~/.local/state/thinking-harder/logs, and no option or variable moves it', async () => {
     const moved = { logFile: '/elsewhere/option.jsonl' };
-    const env = { HOME: '/fake-home/u', AUTO_EFFORT_LOG_FILE: '/elsewhere/env.jsonl' };
+    const env = { HOME: '/fake-home/u', THINKING_HARDER_LOG_FILE: '/elsewhere/env.jsonl' };
     const set = engine(moved, { env: { ...env, PLUGIN_LOG_DIR: '/plog/' } });
     const unset = engine(moved, { env });
     for (const e of [set, unset]) {
@@ -1093,8 +1102,8 @@ suite('decision log', () => {
     }
     // The sub-agents' file beside it holds the reported option error.
     const main = (e: ReturnType<typeof engine>) => e.logFiles().filter((path) => !path.endsWith('.subagent.jsonl'));
-    expect(main(set)).toEqual(['/plog/auto-effort/decisions.sess1.jsonl']);
-    expect(main(unset)).toEqual(['/fake-home/u/.local/state/auto-effort/logs/decisions.sess1.jsonl']);
+    expect(main(set)).toEqual(['/plog/thinking-harder/decisions.sess1.jsonl']);
+    expect(main(unset)).toEqual(['/fake-home/u/.local/state/thinking-harder/logs/decisions.sess1.jsonl']);
     // A removed option still set is reported, never silently dropped.
     expect(set.logs.some((line) => line.includes('logFile') && line.includes('unknown option'))).toBe(true);
   });
@@ -1110,46 +1119,46 @@ suite('decision log', () => {
 
   it('starts `<session>.2` when a file is full, drops no row and never writes more than 1000 rows at once', async () => {
     const e = engine({}, LOGS);
-    e.files.set('/logs/auto-effort/decisions.sess1.jsonl', seeded(998));
+    e.files.set('/logs/thinking-harder/decisions.sess1.jsonl', seeded(998));
     await drive(e, 6);
     await until(() => expect(e.logRows().filter((row) => row.event !== 'seed').length).toBeGreaterThanOrEqual(5));
-    await until(() => expect(e.files.has('/logs/auto-effort/decisions.sess1.2.jsonl')).toBe(true));
-    expect(rowsIn(e, '/logs/auto-effort/decisions.sess1.jsonl')).toBe(1000);
+    await until(() => expect(e.files.has('/logs/thinking-harder/decisions.sess1.2.jsonl')).toBe(true));
+    expect(rowsIn(e, '/logs/thinking-harder/decisions.sess1.jsonl')).toBe(1000);
     expect(e.logRows().filter((row) => row.event === 'seed')).toHaveLength(998);
     const fresh = e.logRows().filter((row) => row.event !== 'seed').length;
-    expect(rowsIn(e, '/logs/auto-effort/decisions.sess1.2.jsonl')).toBe(fresh - 2);
+    expect(rowsIn(e, '/logs/thinking-harder/decisions.sess1.2.jsonl')).toBe(fresh - 2);
     expect(Math.max(...e.writes.map((write) => write.rows))).toBeLessThanOrEqual(1000);
   });
 
   it('resumes in the newest file of the session and leaves the full ones as they are', async () => {
     const e = engine({}, LOGS);
     const full = seeded(1000);
-    e.files.set('/logs/auto-effort/decisions.sess1.jsonl', full);
-    e.files.set('/logs/auto-effort/decisions.sess1.2.jsonl', full);
-    e.files.set('/logs/auto-effort/decisions.sess1.3.jsonl', seeded(5));
+    e.files.set('/logs/thinking-harder/decisions.sess1.jsonl', full);
+    e.files.set('/logs/thinking-harder/decisions.sess1.2.jsonl', full);
+    e.files.set('/logs/thinking-harder/decisions.sess1.3.jsonl', seeded(5));
     await drive(e, 2);
-    await until(() => expect(rowsIn(e, '/logs/auto-effort/decisions.sess1.3.jsonl')).toBeGreaterThan(5));
-    expect(e.files.get('/logs/auto-effort/decisions.sess1.jsonl')).toBe(full);
-    expect(e.files.get('/logs/auto-effort/decisions.sess1.2.jsonl')).toBe(full);
-    expect(e.writes.filter((write) => write.path.endsWith('.jsonl')).every((write) => write.path === '/logs/auto-effort/decisions.sess1.3.jsonl')).toBe(true);
+    await until(() => expect(rowsIn(e, '/logs/thinking-harder/decisions.sess1.3.jsonl')).toBeGreaterThan(5));
+    expect(e.files.get('/logs/thinking-harder/decisions.sess1.jsonl')).toBe(full);
+    expect(e.files.get('/logs/thinking-harder/decisions.sess1.2.jsonl')).toBe(full);
+    expect(e.writes.filter((write) => write.path.endsWith('.jsonl')).every((write) => write.path === '/logs/thinking-harder/decisions.sess1.3.jsonl')).toBe(true);
     expect(e.logFiles()).toHaveLength(3);
   });
 
   it('never writes over a later file of the session when an earlier one is missing', async () => {
     const e = engine({}, LOGS);
-    e.files.set('/logs/auto-effort/decisions.sess1.jsonl', seeded(999));
+    e.files.set('/logs/thinking-harder/decisions.sess1.jsonl', seeded(999));
     const later = seeded(5);
-    e.files.set('/logs/auto-effort/decisions.sess1.3.jsonl', later);
+    e.files.set('/logs/thinking-harder/decisions.sess1.3.jsonl', later);
     await drive(e, 1100);
-    await until(() => expect(rowsIn(e, '/logs/auto-effort/decisions.sess1.2.jsonl')).toBe(1000));
-    await until(() => expect(e.files.has('/logs/auto-effort/decisions.sess1.4.jsonl')).toBe(true));
-    expect(e.files.get('/logs/auto-effort/decisions.sess1.3.jsonl')).toBe(later);
+    await until(() => expect(rowsIn(e, '/logs/thinking-harder/decisions.sess1.2.jsonl')).toBe(1000));
+    await until(() => expect(e.files.has('/logs/thinking-harder/decisions.sess1.4.jsonl')).toBe(true));
+    expect(e.files.get('/logs/thinking-harder/decisions.sess1.3.jsonl')).toBe(later);
   });
 
   it('counts only the rows it could not write when a later file of the batch fails', async () => {
     // Three option errors are one batch: two fill the first file, the third goes to `.2`, whose write fails.
     const e = engine({ floor: 'lowest', ceiling: 'nope', planLevel: 'bogus' }, LOGS);
-    e.files.set('/logs/auto-effort/decisions.sess1.jsonl', seeded(998));
+    e.files.set('/logs/thinking-harder/decisions.sess1.jsonl', seeded(998));
     const write = e.$.fs.write;
     e.$.fs.write = async (path: string, text: string) => {
       if (path.endsWith('.2.jsonl')) throw new Error('disk full');
@@ -1179,7 +1188,7 @@ suite('decision log', () => {
     await until(() => expect(failures()).toBeGreaterThanOrEqual(2));
     expect(shown()).toEqual(['writing the decision log failed: disk full; 1 rows were not kept']);
     const rowsBefore = failures();
-    expect(failed().every((row) => row.msg.startsWith('auto-effort: writing the decision log failed: disk full; '))).toBe(true);
+    expect(failed().every((row) => row.msg.startsWith('thinking-harder: writing the decision log failed: disk full; '))).toBe(true);
     full = false;
     await e.step({ index: 1 });
     await until(() => expect(e.logRows().length).toBeGreaterThan(0));
@@ -1199,10 +1208,10 @@ suite('state file and notice', () => {
   it('writes the session\'s state at the default path, once per change of its mode, level or reason', async () => {
     const e = engine();
     await e.start();
-    await until(() => expect(e.stateOf()).toMatchObject({ version: 3, mode: 'auto', level: null }));
+    await until(() => expect(e.stateOf()).toMatchObject({ version: 4, mode: 'auto', level: null }));
     await e.prompt();
     await e.step({});
-    await until(() => expect(e.stateOf()).toEqual({ version: 3, mode: 'auto', level: 'high', reason: 'planning turn', keeper: 4242, updatedAt: expect.any(String) }));
+    await until(() => expect(e.stateOf()).toEqual({ version: 4, mode: 'auto', level: 'high', reason: 'planning turn', keeper: 4242, updatedAt: expect.any(String) }));
     await idle();
     expect(e.files.get(STATE)!.endsWith('}\n')).toBe(true);
     const writes = () => e.writes.filter((write) => write.path === STATE).length;
@@ -1276,7 +1285,7 @@ suite('state file and notice', () => {
     e.keepers[0]!.end(signal);
     await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
     await until(() => expect(e.logged.filter((row) => row.event === 'state-keeper-stopped')).toHaveLength(1));
-    expect(e.logged.find((row) => row.event === 'state-keeper-stopped')).toMatchObject({ level: 'info', msg: `auto-effort: the state file keeper was stopped by the host (${signal}); a status line shows the state stale until the next prompt starts another` });
+    expect(e.logged.find((row) => row.event === 'state-keeper-stopped')).toMatchObject({ level: 'info', msg: `thinking-harder: the state file keeper was stopped by the host (${signal}); a status line shows the state stale until the next prompt starts another` });
     expect(e.logged.filter((row) => row.level === 'warning' || row.level === 'error')).toEqual([]);
     expect(e.logs.filter((line) => line.includes('keeper'))).toEqual([]);
     await e.prompt();
@@ -1325,7 +1334,7 @@ suite('state file and notice', () => {
     expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 });
     e.sess.id = 'sess2';
     await e.prompt();
-    await until(() => expect(e.stateOf('/fake-home/u/.local/state/auto-effort/state.sess2.json')).toMatchObject({ keeper: 4243 }));
+    await until(() => expect(e.stateOf('/fake-home/u/.local/state/thinking-harder/state.sess2.json')).toMatchObject({ keeper: 4243 }));
   });
 
   it('retires a line again at the next publish when its retire at session end did not land, and says so once', async () => {
@@ -1346,7 +1355,7 @@ suite('state file and notice', () => {
     expect(failed()).toHaveLength(1);
     e.sess.id = 'sess2';
     await e.prompt();
-    await until(() => expect(e.stateOf('/fake-home/u/.local/state/auto-effort/state.sess2.json')).toMatchObject({ keeper: 4242 }));
+    await until(() => expect(e.stateOf('/fake-home/u/.local/state/thinking-harder/state.sess2.json')).toMatchObject({ keeper: 4242 }));
     expect(e.stateOf()).toMatchObject({ keeper: 4242 });
     expect(failed()).toHaveLength(1);
     broken = false;
@@ -1354,13 +1363,13 @@ suite('state file and notice', () => {
     await until(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 0 }));
   });
 
-  it('registers /auto-effort although the screen fails while it says no keeper can start', async () => {
+  it('registers /thinking-harder although the screen fails while it says no keeper can start', async () => {
     const e = engine({}, { keeper: 'fails' });
     e.$.ui.log = () => {
       throw new Error('no screen');
     };
     await e.start();
-    expect(e.commands.map((command) => command.name)).toEqual(['auto-effort']);
+    expect(e.commands.map((command) => command.name)).toEqual(['thinking-harder']);
   });
 
   it('writes keeper 0 while no keeper can start, says so once, and vouches once one does', async () => {
@@ -1394,7 +1403,7 @@ suite('state file and notice', () => {
     await e.step({});
     await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', keeper: 4242 }));
     await e.end();
-    expect(e.stateOf()).toEqual({ version: 3, mode: 'auto', level: 'high', reason: 'planning turn', keeper: 0, updatedAt: expect.any(String) });
+    expect(e.stateOf()).toEqual({ version: 4, mode: 'auto', level: 'high', reason: 'planning turn', keeper: 0, updatedAt: expect.any(String) });
   });
 
   it('retires the line it leaves when `stateFile` moves or empties, and the session\'s line after /clear', async () => {
@@ -1412,7 +1421,7 @@ suite('state file and notice', () => {
     await e.prompt();
     await until(() => expect(e.stateOf('/run/x.sess2.json')).toMatchObject({ keeper: 4242 }));
     expect(e.stateOf('/run/x.sess1.json')).toMatchObject({ mode: 'auto', level: 'high', keeper: 0 });
-    rows.push({ key: 'auto-effort.stateFile', value: '', kind: 'text' });
+    rows.push({ key: 'thinking-harder.stateFile', value: '', kind: 'text' });
     await e.prompt();
     await until(() => expect(e.stateOf('/run/x.sess2.json')).toMatchObject({ keeper: 0 }));
   });
@@ -1501,14 +1510,14 @@ suite('session.compact', () => {
 });
 
 // R11
-suite('/auto-effort', () => {
+suite('/thinking-harder', () => {
   it('answers status with the version, the level and the settings', async () => {
     const e = engine();
     await e.start();
     await e.prompt();
     await e.step({});
-    const { text } = await e.command('');
-    expect(text).toContain(`auto-effort ${VERSION} · on`);
+    const { text } = await e.command('status');
+    expect(text).toContain(`thinking-harder ${VERSION} · on`);
     expect(text).toContain('level: high');
     expect(text).toContain('floor=low');
     expect((await e.command('status')).text).toBe(text);
@@ -1530,15 +1539,15 @@ suite('/auto-effort', () => {
     const e = engine();
     await e.start();
     expect((await e.command('set planLevel medium')).text).toContain('planLevel');
-    expect(e.configSets).toEqual([{ key: 'auto-effort.planLevel', value: 'medium' }]);
+    expect(e.configSets).toEqual([{ key: 'thinking-harder.planLevel', value: 'medium' }]);
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'medium' });
     expect((await e.command('set planUpshiftChars 2000')).text).toContain('2000');
-    expect(e.configSets.at(-1)).toEqual({ key: 'auto-effort.planUpshiftChars', value: 2000 });
+    expect(e.configSets.at(-1)).toEqual({ key: 'thinking-harder.planUpshiftChars', value: 2000 });
     const bad = await e.command('set floor nope');
     expect(bad.text).toContain('"floor"');
     expect(e.configSets).toHaveLength(2);
-    expect((await e.command('launch')).text).toContain('/auto-effort [on|off|status]');
+    expect((await e.command('launch')).text).toContain('/thinking-harder [on|off|status]');
   });
 
   it('clears a cache mark', async () => {
@@ -1577,10 +1586,10 @@ suite('manifest', () => {
   const root = new URL('../', import.meta.url);
   const json = (path: string) => JSON.parse(readFileSync(new URL(path, root), 'utf8'));
   it('keeps the version in every place and the hooks module listed', () => {
-    const plugin = json('plugins/auto-effort/.claude-plugin/plugin.json');
+    const plugin = json('plugins/thinking-harder/.claude-plugin/plugin.json');
     expect(json('package.json').version).toBe(plugin.version);
     expect(VERSION).toBe(plugin.version);
-    expect(json('plugins/auto-effort/hooks/hooks.json')).toEqual({ modules: ['./auto-effort.ts'] });
+    expect(json('plugins/thinking-harder/hooks/hooks.json')).toEqual({ modules: ['./thinking-harder.ts'] });
   });
 });
 
@@ -1606,7 +1615,7 @@ suite('plugin log adapter', () => {
       env: failure === 'missing directory' ? {} : { HOME: '/isolated/home' },
       storeValue: { unsafe: { [OPUS]: { at: '2999-01-01T00:00:00.000Z', ratio: 0.1, prevPrompt: 1, cacheRead: 0, from: 'high', to: 'medium', fails: 1 } }, probation: {}, graduated: [] },
     });
-    e.$.process.run = async () => ({ exitCode: 1, stdout: '', stderr: 'read-only log' });
+    e.$.process.run = async (argv: string[]) => argv[3] === 'rename' ? { exitCode: 0, stdout: '', stderr: '' } : { exitCode: 1, stdout: '', stderr: 'read-only log' };
     if (failure === 'initialization failure') e.$.env.get = async (name) => {
       if (name === 'PLUGIN_LOG_DIR') throw new Error('log environment unavailable');
       return undefined;
@@ -1615,7 +1624,7 @@ suite('plugin log adapter', () => {
     await e.step({});
     await e.end();
     // The saved cache guard warning bypasses note(): its absence proves no fallback echoes a warning.
-    expect(e.logs.filter((line) => line.includes(`auto-effort is off for ${OPUS}`))).toEqual([]);
+    expect(e.logs.filter((line) => line.includes(`Thinking Harder is off for ${OPUS}`))).toEqual([]);
     // A log that is off says so at once; a failing write only at its third failure in a row, past this turn's two.
     expect(e.logs.filter((line) => line.includes('plugin log'))).toHaveLength(failure === 'write failure' ? 0 : 1);
   });
@@ -1633,9 +1642,9 @@ suite('plugin log adapter', () => {
   });
 
   it.each([true, false])('writes reclassified option errors and applied effort with PLUGIN_LOG_DIR set=%s', async (set) => {
-    const home = await mkdtemp(join(tmpdir(), 'auto-effort-adapter-'));
+    const home = await mkdtemp(join(tmpdir(), 'thinking-harder-adapter-'));
     const root = join(home, 'logs');
-    const dir = set ? join(root, 'auto-effort') : join(home, '.local/state/auto-effort/logs');
+    const dir = set ? join(root, 'thinking-harder') : join(home, '.local/state/thinking-harder/logs');
     const e = engine({ floor: 'lowest' }, { env: { HOME: home, PLUGIN_LOG_DIR: set ? root : undefined } });
     const real = tracked(async (argv: readonly string[]) => ({ exitCode: 0, ...(await promisify(execFile)('/bin/sh', argv.slice(1))) }));
     e.$.process.run = real.run;
@@ -1650,9 +1659,9 @@ suite('plugin log adapter', () => {
       if (end) await e.end();
       const read = async (file: string) => { try { return (await readFile(join(dir, file), 'utf8')).trim().split('\n').map((l) => JSON.parse(l)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; } };
       expect(await read('errors.jsonl')).toEqual([
-        expect.objectContaining({ level: 'error', event: 'option-error', where: 'hooks/auto-effort.ts#reportErrors' }),
-        expect.objectContaining({ level: 'error', event: 'option-error', where: 'hooks/auto-effort.ts#start' }),
-        expect.objectContaining({ level: 'error', event: 'set-effort-failed', where: 'hooks/auto-effort.ts#answerSetEffort', session: 'sess1', detail: { error: 'unknown level' } }),
+        expect.objectContaining({ level: 'error', event: 'option-error', where: 'hooks/thinking-harder.ts#reportErrors' }),
+        expect.objectContaining({ level: 'error', event: 'option-error', where: 'hooks/thinking-harder.ts#start' }),
+        expect.objectContaining({ level: 'error', event: 'set-effort-failed', where: 'hooks/thinking-harder.ts#answerSetEffort', session: 'sess1', detail: { error: 'unknown level' } }),
       ]);
       expect(await read('warnings.jsonl')).toEqual([]);
       expect(await read('info.jsonl')).toEqual(expect.arrayContaining([expect.objectContaining({ level: 'info', event: 'effort-applied', session: 'sess1', detail: { level: 'high', source: 'plan' } })]));
@@ -1668,7 +1677,7 @@ suite('plugin log adapter', () => {
     if (end) await e.end();
     const notices = () => e.logs.filter((s) => s.includes('plugin log '));
     // Both scopes write through one queue: one failing streak, one line.
-    expect(notices()).toEqual([expect.stringContaining('/isolated/logs/auto-effort failed 3 times in a row: $.process.run failed: cannot spawn')]);
+    expect(notices()).toEqual([expect.stringContaining('/isolated/logs/thinking-harder failed 3 times in a row: $.process.run failed: cannot spawn')]);
     e.$.config.list = async () => { throw new Error('bad config'); };
     expect((await e.prompt('unchanged')).text).toBe('unchanged');
     await e.end();
@@ -1696,7 +1705,7 @@ suite('plugin log adapter', () => {
     { abandoned: false, text: 'upstream failed' },
     { abandoned: true, text: 'user-cancel' },
   ])('logs applied rewrites only, and preserves a next-hook rethrow, abandoned=$abandoned', async ({ abandoned, text }) => {
-    const home = await mkdtemp(join(tmpdir(), 'auto-effort-changes-'));
+    const home = await mkdtemp(join(tmpdir(), 'thinking-harder-changes-'));
     const e = engine({}, { env: { HOME: home, PLUGIN_LOG_DIR: home } });
     const real = tracked(async (argv: readonly string[]) => ({ exitCode: 0, ...(await promisify(execFile)('/bin/sh', argv.slice(1))) }));
     e.$.process.run = real.run;
@@ -1712,10 +1721,10 @@ suite('plugin log adapter', () => {
       await expect(gen.next()).rejects.toBe(error);
       const end = e.hooks.find((h) => h.name === 'session.end');
       if (end) await e.end();
-      const read = async (level: string) => { try { return (await readFile(join(home, 'auto-effort', level + '.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l)); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; throw err; } };
+      const read = async (level: string) => { try { return (await readFile(join(home, 'thinking-harder', level + '.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l)); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; throw err; } };
       expect((await read('info')).filter((r) => r.event === 'effort-applied')).toEqual([expect.objectContaining({ detail: { level: 'high', source: 'plan' } })]);
-      const failed = [expect.objectContaining({ event: 'hook-threw', where: 'hooks/auto-effort.ts#turn.step', detail: { error: 'upstream failed' } })];
-      const dropped = [expect.objectContaining({ event: 'request-abandoned', msg: 'request abandoned: user-cancel', where: 'hooks/auto-effort.ts#turn.step', detail: { error: 'user-cancel' } })];
+      const failed = [expect.objectContaining({ event: 'hook-threw', where: 'hooks/thinking-harder.ts#turn.step', detail: { error: 'upstream failed' } })];
+      const dropped = [expect.objectContaining({ event: 'request-abandoned', msg: 'request abandoned: user-cancel', where: 'hooks/thinking-harder.ts#turn.step', detail: { error: 'user-cancel' } })];
       expect(await read('errors')).toEqual(abandoned ? [] : failed);
       expect((await read('info')).filter((r) => r.event === 'request-abandoned')).toEqual(abandoned ? dropped : []);
       expect(e.logs.filter((line) => line.startsWith('request '))).toEqual(abandoned ? [] : ['request failed: upstream failed']);
@@ -1726,14 +1735,14 @@ suite('plugin log adapter', () => {
 
 suite('merged configuration', () => {
   it.each([
-    { name: 'canonical environment', env: { AUTO_EFFORT_PLAN_LEVEL: 'xhigh' }, snapshot: {}, level: 'xhigh', diagnostic: undefined },
-    { name: 'plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { planLevel: 'xhigh' } } } }, level: 'xhigh', diagnostic: undefined },
-    { name: 'unknown plugin option', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: { mystery: true } } } }, level: 'medium', diagnostic: 'pluginConfigs["auto-effort@new"].options.mystery -> pluginConfigs["auto-effort@…"].options.mystery: unknown option; not applied' },
-    { name: 'malformed plugin options', env: {}, snapshot: { pluginConfigs: { 'auto-effort@new': { options: 42 } } }, level: 'medium', diagnostic: 'pluginConfigs["auto-effort@new"].options -> pluginConfigs["auto-effort@…"].options: expected an options object; value was not applied' },
-    { name: 'duplicate plugin entries', env: {}, snapshot: { pluginConfigs: { 'auto-effort@a': { options: { planLevel: 'xhigh' } }, 'auto-effort@z': { options: { planLevel: 'low' } } } }, level: 'xhigh', diagnostic: 'pluginConfigs["auto-effort@z"].options.planLevel -> pluginConfigs["auto-effort@…"].options.planLevel: displaced by the first sorted entry of auto-effort; consolidate duplicate entries' },
-    { name: 'malformed pluginConfigs', env: {}, snapshot: { pluginConfigs: 42 }, level: 'medium', diagnostic: 'pluginConfigs is not an object; pluginConfigs["auto-effort@…"].options could not be inspected' },
+    { name: 'canonical environment', env: { THINKING_HARDER_PLAN_LEVEL: 'xhigh' }, snapshot: {}, level: 'xhigh', diagnostic: undefined },
+    { name: 'plugin options', env: {}, snapshot: { pluginConfigs: { 'thinking-harder@new': { options: { planLevel: 'xhigh' } } } }, level: 'xhigh', diagnostic: undefined },
+    { name: 'unknown plugin option', env: {}, snapshot: { pluginConfigs: { 'thinking-harder@new': { options: { mystery: true } } } }, level: 'medium', diagnostic: 'pluginConfigs["thinking-harder@new"].options.mystery -> pluginConfigs["thinking-harder@…"].options.mystery: unknown option; not applied' },
+    { name: 'malformed plugin options', env: {}, snapshot: { pluginConfigs: { 'thinking-harder@new': { options: 42 } } }, level: 'medium', diagnostic: 'pluginConfigs["thinking-harder@new"].options -> pluginConfigs["thinking-harder@…"].options: expected an options object; value was not applied' },
+    { name: 'duplicate plugin entries', env: {}, snapshot: { pluginConfigs: { 'thinking-harder@a': { options: { planLevel: 'xhigh' } }, 'thinking-harder@z': { options: { planLevel: 'low' } } } }, level: 'xhigh', diagnostic: 'pluginConfigs["thinking-harder@z"].options.planLevel -> pluginConfigs["thinking-harder@…"].options.planLevel: displaced by the first sorted entry of thinking-harder; consolidate duplicate entries' },
+    { name: 'malformed pluginConfigs', env: {}, snapshot: { pluginConfigs: 42 }, level: 'medium', diagnostic: 'pluginConfigs is not an object; pluginConfigs["thinking-harder@…"].options could not be inspected' },
   ])('$name is honored or visibly diagnosed', async ({ env, snapshot, level, diagnostic }) => {
-    const manifest = JSON.parse(readFileSync(new URL('../plugins/auto-effort/.claude-plugin/plugin.json', import.meta.url), 'utf8'));
+    const manifest = JSON.parse(readFileSync(new URL('../plugins/thinking-harder/.claude-plugin/plugin.json', import.meta.url), 'utf8'));
     const defaults = Object.fromEntries(Object.entries(manifest.userConfig).map(([key, value]: [string, any]) => [key, value.default]));
     const e = engine(defaults, { env: { HOME: '/fake-home/u', ...env } });
     e.$.settings.read = async () => snapshot;
@@ -1748,7 +1757,7 @@ suite('merged configuration', () => {
     e.$.settings.read = async () => { throw new Error('settings EACCES'); };
     await e.start();
     expect(e.logs.join('\n')).toContain('settings EACCES');
-    expect(e.logs).toContain('reading settings failed: settings EACCES; pluginConfigs["auto-effort@…"].options could not be inspected; registered options still apply');
+    expect(e.logs).toContain('reading settings failed: settings EACCES; pluginConfigs["thinking-harder@…"].options could not be inspected; registered options still apply');
     await e.end();
   });
 });
@@ -1760,7 +1769,7 @@ suite('composed scopes', () => {
     { name: 'original scoped defaults: node test', command: 'node --test', models: undefined, main: 'medium', subagent: 'medium' },
     { name: 'explicit scoped model gates', command: 'python -m unittest', models: ['main:claude-haiku-5-5=deny', 'subagent:claude-haiku-5-5'], main: 'low', subagent: 'medium' },
   ])('$name preserves independent main and sub-agent steering', async ({ command, models, main, subagent }) => {
-    const manifest = JSON.parse(readFileSync(new URL('../plugins/auto-effort/.claude-plugin/plugin.json', import.meta.url), 'utf8'));
+    const manifest = JSON.parse(readFileSync(new URL('../plugins/thinking-harder/.claude-plugin/plugin.json', import.meta.url), 'utf8'));
     const defaults = Object.fromEntries(Object.entries(manifest.userConfig).map(([k, v]: [string, any]) => [k, v.default]));
     const e = engine({ ...defaults, ...(models === undefined ? {} : { models }) });
     const fs = e.$.fs as any;
@@ -1769,7 +1778,7 @@ suite('composed scopes', () => {
     fs.list = async () => [{ name: 'worker.md', kind: 'file' }];
     fs.stat = async () => ({ kind: 'file', mtimeMs: 1 });
     (e.$ as any).agent = { list: async () => [{ id: 'a1', status: 'running' }] };
-    (e.$.tool as any).list = async () => e.registered.map((spec) => ({ name: `mcp__auto-effort__${spec.name}`, description: spec.description, mcp: true }));
+    (e.$.tool as any).list = async () => e.registered.map((spec) => ({ name: `mcp__thinking-harder__${spec.name}`, description: spec.description, mcp: true }));
     const signal = new AbortController().signal;
     const dispatch = async (name: string, input: any, bottom: Hook = async (x: any) => x) => {
       let next: Hook = Object.assign(bottom, { signal });
@@ -1830,20 +1839,20 @@ suite('shell runs', () => {
     await e.start(); await e.prompt(); await e.end();
     await until(() => expect(runs.filter(({ argv }) => argv[3] === 'retention')).toHaveLength(1));
     expect(runs.find(({ argv }) => argv[3] === 'plugin-log-dir')?.cwd).toBe('/');
-    expect(runs.find(({ argv }) => argv[3] === 'retention')).toEqual({ argv: retentionArgv('sess1', { decisions: '/logs/auto-effort/decisions.jsonl', state: '/fake-home/u/.local/state/auto-effort/state.json' }), cwd: '/' });
+    expect(runs.find(({ argv }) => argv[3] === 'retention')).toEqual({ argv: retentionArgv('sess1', { decisions: '/logs/thinking-harder/decisions.jsonl', state: '/fake-home/u/.local/state/thinking-harder/state.json' }), cwd: '/' });
     // A session started again in this process (a resume) spares its own files, not the first session's.
     e.sess.id = 'sess2';
     await e.start();
     await until(() => expect(runs.filter(({ argv }) => argv[3] === 'retention')).toHaveLength(2));
-    expect(runs.filter(({ argv }) => argv[3] === 'retention')[1]).toEqual({ argv: retentionArgv('sess2', { decisions: '/logs/auto-effort/decisions.jsonl', state: '/fake-home/u/.local/state/auto-effort/state.json' }), cwd: '/' });
+    expect(runs.filter(({ argv }) => argv[3] === 'retention')[1]).toEqual({ argv: retentionArgv('sess2', { decisions: '/logs/thinking-harder/decisions.jsonl', state: '/fake-home/u/.local/state/thinking-harder/state.json' }), cwd: '/' });
   });
 
   it.each([
     ['a failure that names no vanished file', 'find: permission denied', ['exited 1: find: permission denied']],
     ['only files another session already deleted', "%s", []],
-    ['vanished files beside a real failure', "%sfind: '/logs/auto-effort': Permission denied\n", ["exited 1: find: '/logs/auto-effort': Permission denied"]],
+    ['vanished files beside a real failure', "%sfind: '/logs/thinking-harder': Permission denied\n", ["exited 1: find: '/logs/thinking-harder': Permission denied"]],
   ])('says a retention that exits 1 with %s as warning rows', async (_, stderr, failures) => {
-    const vanished = "find: '/logs/auto-effort/decisions.a.jsonl': No such file or directory\nfind: '/logs/auto-effort/decisions.b.jsonl': No such file or directory\n";
+    const vanished = "find: '/logs/thinking-harder/decisions.a.jsonl': No such file or directory\nfind: '/logs/thinking-harder/decisions.b.jsonl': No such file or directory\n";
     const e = engine({}, LOGS);
     const run = e.$.process.run;
     const ran: string[][] = [];
@@ -1851,15 +1860,15 @@ suite('shell runs', () => {
     await e.start();
     await until(() => expect(ran).toHaveLength(1));
     await new Promise((resolve) => setImmediate(resolve)); // the retention's result is handled in the microtasks after the run
-    await until(() => expect(e.logged.filter((row) => row.event === 'retention-failed').map((row) => [row.level, row.msg])).toEqual(failures.map((failure) => ['warning', `auto-effort: deleting decision logs and state files older than 14 days failed: ${failure}; they stay until the next session start`])));
+    await until(() => expect(e.logged.filter((row) => row.event === 'retention-failed').map((row) => [row.level, row.msg])).toEqual(failures.map((failure) => ['warning', `thinking-harder: deleting decision logs and state files older than 14 days failed: ${failure}; they stay until the next session start`])));
   });
 });
 
 // A host mode with no session to take tools or commands is a normal state: one debug row, never an error.
 suite('registration refused by the host mode', () => {
   it.each([
-    ['no session', 'auto-effort: $.tool.register is not available in this mode: no session is bound in this process (the REPL has not mounted and no headless session is built); catch it'],
-    ['no built-in tools', 'auto-effort: $.tool.register: "effort_auto" refused: this session has no built-in tools (--tools ""), so it takes none from plugins'],
+    ['no session', 'thinking-harder: $.tool.register is not available in this mode: no session is bound in this process (the REPL has not mounted and no headless session is built); catch it'],
+    ['no built-in tools', 'thinking-harder: $.tool.register: "effort_auto" refused: this session has no built-in tools (--tools ""), so it takes none from plugins'],
   ])('logs %s once at debug for every tool and the command', async (_, refusal) => {
     const e = engine({ buttons: true });
     e.$.tool.register = async () => { throw new Error(refusal); };
@@ -1874,5 +1883,86 @@ suite('registration refused by the host mode', () => {
     e.$.tool.register = async () => { throw new Error('schema rejected'); };
     await e.start();
     await until(() => expect(e.logged.filter((row) => row.event === 'tool-register-failed').map((row) => row.level)).toEqual(['error', 'error', 'error', 'error', 'error', 'error']));
+  });
+});
+
+suite('what auto-effort left behind, at load', () => {
+  const STORE = '/fake-home/u/.claude/plugins/store';
+  const mark = { at: '2999-01-01T00:00:00.000Z', ratio: 0.1, prevPrompt: 1, cacheRead: 0, from: 'high', to: 'medium', fails: 1 };
+
+  it('moves the folders before anything else runs, takes over the model marks, and says the old variables once a session', async () => {
+    const e = engine({}, { env: { HOME: '/fake-home/u', AUTO_EFFORT_PLAN_LEVEL: 'high' } });
+    const ran: string[][] = [];
+    const run = e.$.process.run;
+    e.$.process.run = async (argv: string[]) => { ran.push(argv); return run(argv); };
+    e.files.set(STORE, '');
+    e.files.set(`${STORE}/auto-effort_professor-1.json`, JSON.stringify({ state: { unsafe: { [OPUS]: mark }, probation: {}, graduated: ['claude-x'] } }));
+    Object.assign(e.$.fs, { list: async () => [{ name: 'auto-effort_professor-1.json', kind: 'file' }, { name: 'auto-effort-control_professor-2.json', kind: 'file' }] });
+    await e.start();
+    await e.prompt();
+    await e.prompt();
+    expect(ran[0]!.slice(3)).toEqual(['rename', '/fake-home/u/.local/state/auto-effort', '/fake-home/u/.local/state/thinking-harder']);
+    expect(e.store.get('state')).toEqual({ unsafe: { [OPUS]: mark }, probation: {}, graduated: ['claude-x'] });
+    expect(e.logged.filter((row) => row.event === 'renamed-variable').map((row) => row.msg)).toEqual(['thinking-harder: auto-effort was renamed thinking-harder; still reading AUTO_EFFORT_PLAN_LEVEL (now THINKING_HARDER_PLAN_LEVEL). Rename it: a later release stops reading the old name']);
+    expect(await e.step({ model: 'claude-sonnet-5-5' })).toMatchObject({ effort: 'high' });
+  });
+
+  it('takes over the on/off a resumed chat kept under the former name, and writes it under this one', async () => {
+    const e = engine();
+    e.state.set('auto-effort/session/sess1', { enabled: false, pin: null, override: null });
+    await e.start();
+    await e.prompt();
+    await e.step({});
+    expect(e.state.get('thinking-harder/session/sess1')).toEqual({ enabled: false, pin: null, override: null });
+  });
+});
+
+// The drawings' wiring: what each ui.render hook reads and hands to src/ui.
+suite('drawings', () => {
+  const call = { tool: TOOL, tool_use_id: 'u7', isRunning: false, isErrored: false, isInterrupted: false };
+  const words = (node: any): string => (typeof node === 'string' ? node : [node.props?.children ?? []].flat().map(words).join(''));
+
+  it('keeps what set_effort did and draws its row, the band, the spinner and the pane from it', async () => {
+    const e = engine({ planLevel: 'medium' });
+    await e.start();
+    await e.prompt();
+    await e.step({});
+    await e.tool({ tool: TOOL, tool_use_id: 'u7', level: 'xhigh', reason: 'root cause' });
+    expect(e.state.get('thinking-harder/call/u7')).toMatchObject({ kind: 'set', from: 'medium', to: 'xhigh', reason: 'root cause', left: 20, refused: null });
+    expect(e.redraws).toContain('ui.render');
+    expect(words(await e.render('ToolUse', call))).toBe('● Thinking harder  ▁▂▄▆█  medium → xhigh  ⎿  root cause · 20 requests');
+    expect((await e.render('ToolResult', { ...call, output: 'x' })).props).toEqual({ display: 'none' });
+    expect((await e.render('ToolUse', { ...call, isExpanded: true })).engine).toBeDefined();
+    expect(words(await e.render('AbovePrompt', { hasSurvey: false, bodyColumns: 100 }))).toBe('▁▂▄▆█ xhigh · 20 requests left');
+    expect((await e.render('Spinner', { word: 'Sauteing', message: null, suffix: '…', mode: 'thinking' })).engine).toEqual({ word: 'Sauteing', message: 'Thinking harder…', suffix: ' ▁▂▄▆ xhigh', mode: 'thinking' });
+    expect(words(await e.render('Pane', { bodyColumns: 80 }))).toContain('xhigh · planned medium · 20 requests left');
+    const drawn = e.redraws.length;
+    await e.command('off');
+    expect(e.redraws.length).toBe(drawn + 1);
+    expect(words(await e.render('Pane', { bodyColumns: 80 }))).toContain('Thinking Harder is off for this session until /thinking-harder on');
+    await e.command('on');
+    await e.complete();
+    expect((await e.render('AbovePrompt', { hasSurvey: false, bodyColumns: 100 })).engine).toBeDefined();
+  });
+
+  it('draws an ask another loop sent as a card, and leaves the expanded row whole', async () => {
+    const e = engine();
+    await e.start();
+    openAsk({ agentId: 'ask-card-a1', type: 'tester', name: 'cache fix', from: 'medium', asked: 'high', reason: 'risky', at: 1 });
+    const text = 'your sub-agent (agent id ask-card-a1) asks for high; call effort_grant';
+    const peer = { text, origin: { kind: 'peer' }, isExpanded: false };
+    const card = 'cache fix asks to think harder  ▁▂▄▆█  medium → highriskywaiting';
+    expect(words(await e.render('UserMessage', peer))).toBe(card);
+    expect((await e.render('UserMessage', { ...peer, isExpanded: true })).engine).toBeDefined();
+    settleAsk('ask-card-a1', 'closed', 2);
+  });
+
+  it('opens and closes the pane on the bare command, and answers in text headless', async () => {
+    const e = engine();
+    await e.start();
+    expect((await e.command('')).text).toBe('Thinking Harder pane opened.');
+    expect([...e.panes]).toEqual(['thinking-harder']);
+    expect((await e.command('')).text).toBe('Thinking Harder pane closed.');
+    expect([...e.panes]).toEqual([]);
   });
 });

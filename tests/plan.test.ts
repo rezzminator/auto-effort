@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { planFor } from '../plugins/auto-effort/src/plan.ts';
-import { compile, resolveSettings } from '../plugins/auto-effort/src/settings.ts';
+import { planFor } from '../plugins/thinking-harder/src/plan.ts';
+import { compile, resolveSettings } from '../plugins/thinking-harder/src/settings.ts';
 
 const plan = (text: string, raw: Record<string, unknown> = {}, origin?: { kind: string }) => {
   const { settings } = resolveSettings(raw);

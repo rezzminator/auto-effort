@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cachedPrompt, judgeMiss, judgeStep, judgeSwitch, wholePrompt } from '../plugins/auto-effort/src/canary.ts';
+import { cachedPrompt, judgeMiss, judgeStep, judgeSwitch, wholePrompt } from '../plugins/thinking-harder/src/canary.ts';
 
 const usage = (input: number, cacheRead: number, cacheWrite: number) => ({ input_tokens: input, output_tokens: 50, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite });
 const base = {

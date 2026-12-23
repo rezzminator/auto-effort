@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { clearUnsafe, cleanSwitch, EMPTY_PERSISTED, gateOf, liftMark, Marks, marksOf, markUnsafe, mergeModels, modelVariant, NO_CHECKS, normalizeModel, readPersisted, recheckAt, type Checks } from '../plugins/auto-effort/src/gate.ts';
-import { compile, DEFAULTS, resolveSettings } from '../plugins/auto-effort/src/settings.ts';
+import { clearUnsafe, cleanSwitch, EMPTY_PERSISTED, gateOf, liftMark, Marks, marksOf, markUnsafe, mergeModels, modelVariant, NO_CHECKS, normalizeModel, readPersisted, recheckAt, type Checks } from '../plugins/thinking-harder/src/gate.ts';
+import { compile, DEFAULTS, resolveSettings } from '../plugins/thinking-harder/src/settings.ts';
 
 // The model rows this plugin shipped until it named no model, set here as a user's own.
 const CONFIGURED = resolveSettings({ models: ['claude-opus-5-5=allow', 'claude-fable-5-1=allow', 'claude-fable-5-2=probation', 'claude-sonnet-5-5=probation', 'claude-haiku-5-5=probation', 'claude-sonnet-5=deny'], unknownModels: 'off' }).settings;

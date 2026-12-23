@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { queueFate } from '../plugins/auto-effort/src/withdrawn';
+import { queueFate } from '../plugins/thinking-harder/src/withdrawn';
 
 const line = (operation: string, at: number, content: string) => JSON.stringify({ type: 'queue-operation', operation, timestamp: new Date(at).toISOString(), content });
 const T0 = Date.parse('2030-01-01T00:00:10.000Z');

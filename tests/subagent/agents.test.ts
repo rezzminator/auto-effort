@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Definitions, type AgentFs, type ControlDefaults } from '../../plugins/auto-effort/src/subagent/agents.ts';
+import { Definitions, type AgentFs, type ControlDefaults } from '../../plugins/thinking-harder/src/subagent/agents.ts';
 
 const ALL = ['fail1', 'fail2', 'red', 'redispatch'] as const;
 const DEFAULTS: ControlDefaults = { floor: 'medium', ceiling: 'xhigh', judge: true, tripwires: ALL, parentTag: 'honor', struggleDecay: 20 };
@@ -57,22 +57,22 @@ describe('Definitions.resolve', () => {
     expect((await x.defs(['/a']).resolve('t')).effort).toBeUndefined();
     expect((await x.defs(['/a']).resolve('u')).effort).toBeUndefined();
     expect(x.logs).toEqual([
-      'auto-effort: /a/t.md effort for t is invalid (not a level: low, medium, high, xhigh, max); using none',
-      'auto-effort: /a/u.md effort for u is invalid (not a level: low, medium, high, xhigh, max); using none',
+      'thinking-harder: /a/t.md effort for t is invalid (not a level: low, medium, high, xhigh, max); using none',
+      'thinking-harder: /a/u.md effort for u is invalid (not a level: low, medium, high, xhigh, max); using none',
     ]);
   });
 
   it('keeps the fields of a frontmatter with no closing fence, and says so', async () => {
     const x = standIn({ '/a/t.md': '---\nname: t\neffort: low\n' });
     expect(await x.defs(['/a']).resolve('t')).toMatchObject({ effort: 'low' });
-    expect(x.logs).toEqual(['auto-effort: /a/t.md frontmatter has no closing ---; reading t from the fields up to the end of the file']);
+    expect(x.logs).toEqual(['thinking-harder: /a/t.md frontmatter has no closing ---; reading t from the fields up to the end of the file']);
   });
 
   it('R-15: a definition that cannot be read is treated as no definition and logged with its context', async () => {
     const x = standIn({ '/a/t.md': '---\neffort: low\n---\n' }, ['/a/t.md']);
     const found = await x.defs(['/a']).resolve('t');
     expect(found).toMatchObject({ effort: undefined, control: undefined });
-    expect(x.logs.join('\n')).toContain('auto-effort: reading /a/t.md failed: EACCES; treating t as having no definition');
+    expect(x.logs.join('\n')).toContain('thinking-harder: reading /a/t.md failed: EACCES; treating t as having no definition');
   });
 
   it('passes over a definition file removed between its listing and its read, silently', async () => {
@@ -172,20 +172,20 @@ describe('Definitions.resolve of a plugin agent P:N', () => {
         [broken],
       );
       expect(await x.defs([], '/cfg').resolve('flights:foreman')).toEqual({ effort: undefined, control: undefined, parentTag: 'honor' });
-      expect(x.logs).toEqual([`auto-effort: reading plugin record ${broken} failed: EACCES; the agents of plugin flights could not be looked up through it`]);
+      expect(x.logs).toEqual([`thinking-harder: reading plugin record ${broken} failed: EACCES; the agents of plugin flights could not be looked up through it`]);
     },
   );
 
   it('logs an unreadable settings.json and reads the plugin as having no definition', async () => {
     const x = standIn(DIRECTORY_FIXTURE, ['/cfg/settings.json']);
     expect(await x.defs([], '/cfg').resolve('flights:foreman')).toEqual({ effort: undefined, control: undefined, parentTag: 'honor' });
-    expect(x.logs).toEqual(['auto-effort: reading plugin record /cfg/settings.json failed: EACCES; the agents of plugin flights could not be looked up through it']);
+    expect(x.logs).toEqual(['thinking-harder: reading plugin record /cfg/settings.json failed: EACCES; the agents of plugin flights could not be looked up through it']);
   });
 
   it('logs a record that is not a JSON object', async () => {
     const x = standIn({ ...DIRECTORY_FIXTURE, '/cfg/settings.json': '[]' });
     expect((await x.defs([], '/cfg').resolve('flights:foreman')).effort).toBeUndefined();
-    expect(x.logs).toEqual(['auto-effort: reading plugin record /cfg/settings.json failed: not a JSON object; the agents of plugin flights could not be looked up through it']);
+    expect(x.logs).toEqual(['thinking-harder: reading plugin record /cfg/settings.json failed: not a JSON object; the agents of plugin flights could not be looked up through it']);
   });
 
   it('reads each record once across the plugin agents it resolves', async () => {
@@ -231,7 +231,7 @@ describe('effortControl.tripwires', () => {
   it('tripwires: an unknown name is logged with its key, the type and the default, and the default used', async () => {
     const { found, logs } = await control('effortControl:\n  tripwires: fail1, boom');
     expect(found.control?.tripwires).toEqual([...ALL]);
-    expect(logs).toEqual(['auto-effort: /a/t.md effortControl.tripwires for t is invalid ("boom" is not a tripwire (fail1, fail2, red, redispatch)); using fail1,fail2,red,redispatch']);
+    expect(logs).toEqual(['thinking-harder: /a/t.md effortControl.tripwires for t is invalid ("boom" is not a tripwire (fail1, fail2, red, redispatch)); using fail1,fail2,red,redispatch']);
   });
 });
 
@@ -298,14 +298,14 @@ describe('effortControl', () => {
   it('R-3: an invalid value is logged with its key, the type and the default, and the default used', async () => {
     const { found, logs } = await control('effortControl:\n  floor: sideways\n  ceiling: max');
     expect(found.control).toEqual({ floor: 'medium', ceiling: 'max', landing: [], judge: true, tripwires: [...ALL], struggleDecay: 20 });
-    const line = 'auto-effort: /a/t.md effortControl.floor for t is invalid (not a level: low, medium, high, xhigh, max); using medium';
+    const line = 'thinking-harder: /a/t.md effortControl.floor for t is invalid (not a level: low, medium, high, xhigh, max); using medium';
     expect(logs).toEqual([line]);
   });
 
   it('R-3: an invalid bare value is logged and leaves the agent unsteered', async () => {
     const { found, logs } = await control('effortControl: maybe');
     expect(found.control).toBeUndefined();
-    expect(logs).toEqual(['auto-effort: /a/t.md effortControl for t is invalid (not on, off, true, false, yes or no); using off']);
+    expect(logs).toEqual(['thinking-harder: /a/t.md effortControl for t is invalid (not on, off, true, false, yes or no); using off']);
   });
 
   it('R-3: a floor above the ceiling is invalid and both fall back to the option defaults', async () => {
@@ -350,7 +350,7 @@ describe('effortControl.parentTag', () => {
   it('parentTag: an unknown value is logged with its key and the type and the option applies', async () => {
     const { found, logs } = await read('effort: high\neffortControl:\n  enabled: off\n  parentTag: sometimes', { ...DEFAULTS, parentTag: 'ignore' });
     expect(found.parentTag).toBe('ignore');
-    const line = 'auto-effort: /a/t.md effortControl.parentTag for t is invalid (not honor or ignore); using ignore';
+    const line = 'thinking-harder: /a/t.md effortControl.parentTag for t is invalid (not honor or ignore); using ignore';
     expect(logs).toEqual([line]);
   });
 });

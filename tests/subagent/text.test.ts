@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { askMessage, askRelayText, grantMissingText, grantNotYoursText, MAIN_ASK_REFUSED, announceLine, autoText, BUTTON_AUTO, BUTTON_DOWN, BUTTON_UP, boundText, buttonText, MAIN_REFUSED, mainEffortToolOf, REFUSED, whyChild, whyRedispatch } from '../../plugins/auto-effort/src/subagent/text.ts';
+import { BUTTON_ASK, askMessage, grantMissingText, grantNotYoursText, MAIN_ASK_REFUSED, announceLine, autoText, BUTTON_AUTO, BUTTON_DOWN, BUTTON_UP, boundText, buttonText, MAIN_REFUSED, mainEffortToolOf, REFUSED, whyChild, whyRedispatch } from '../../plugins/thinking-harder/src/subagent/text.ts';
 
 describe('button texts', () => {
   it('R-12: the three descriptions are the spec text, character for character', () => {
@@ -28,7 +28,7 @@ describe('button texts', () => {
   });
 
   it("main chat: the refusal names the main chat's own effort tool with a level or auto, else the user's /effort", () => {
-    expect(MAIN_REFUSED('mcp__auto-effort__set_effort')).toBe('Not available here: these effort buttons do not steer the main chat. Your effort has its own control, mcp__auto-effort__set_effort: call it with a level, or auto. Nothing changed.');
+    expect(MAIN_REFUSED('mcp__thinking-harder__set_effort')).toBe('Not available here: these effort buttons do not steer the main chat. Your effort has its own control, mcp__thinking-harder__set_effort: call it with a level, or auto. Nothing changed.');
     expect(MAIN_REFUSED(undefined)).toBe('Not available here: these effort buttons do not steer the main chat, and no tool here sets its effort; the user sets it with /effort. Nothing changed.');
   });
 
@@ -50,7 +50,7 @@ describe('button texts', () => {
 
 describe('announcements', () => {
   it('names the new level and why', () => {
-    expect(announceLine('high', '2nd failing test run in a row')).toBe('auto-effort: your reasoning effort is now high — 2nd failing test run in a row.');
+    expect(announceLine('high', '2nd failing test run in a row')).toBe('thinking-harder: your reasoning effort is now high — 2nd failing test run in a row.');
     expect(whyChild('lander', 'BLOCKED')).toBe('lander returned BLOCKED');
     expect(whyRedispatch('builder')).toBe('builder sent back a red result');
   });
@@ -58,20 +58,19 @@ describe('announcements', () => {
 
 describe('effort_ask and effort_grant texts', () => {
   it('the ask message names the agent, its level, the level asked, the reason and the exact grant call', () => {
-    const message = askMessage({ type: 'lead', name: 'build-x', id: 'a7', current: 'medium', asked: 'high', reason: 'the schema change touches three services', grantTool: 'mcp__auto-effort__effort_grant' });
+    const message = askMessage({ type: 'lead', name: 'build-x', id: 'a7', current: 'medium', asked: 'high', reason: 'the schema change touches three services', grantTool: 'mcp__thinking-harder__effort_grant' });
     expect(message.includes('\n')).toBe(false);
     expect(message).toBe(
-      'auto-effort: your sub-agent lead "build-x" (agent id a7) runs at medium reasoning effort and asks for high. To grant it, call mcp__auto-effort__effort_grant({"agent":"a7","level":"high"}); not answering leaves it at medium. Its reason: the schema change touches three services',
+      'thinking-harder: your sub-agent lead "build-x" (agent id a7) runs at medium reasoning effort and asks for high. To grant it, call mcp__thinking-harder__effort_grant({"agent":"a7","level":"high"}), loading that tool first if it is not loaded; not answering leaves it at medium. Its reason: the schema change touches three services',
     );
     expect(askMessage({ type: 'lead', name: undefined, id: 'a7', current: 'high', asked: 'medium', reason: 'routine now', grantTool: 'effort_grant' })).toBe(
-      'auto-effort: your sub-agent lead (agent id a7) runs at high reasoning effort and asks for medium. To grant it, call effort_grant({"agent":"a7","level":"medium"}); not answering leaves it at high. Its reason: routine now',
+      'thinking-harder: your sub-agent lead (agent id a7) runs at high reasoning effort and asks for medium. To grant it, call effort_grant({"agent":"a7","level":"medium"}), loading that tool first if it is not loaded; not answering leaves it at high. Its reason: routine now',
     );
   });
 
-  it('the relay answer hands the main-chat spawner message to the agent to send with SendMessage', () => {
-    expect(askRelayText('medium', 'MSG line 1\nline 2')).toBe(
-      'Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and, as the whole message, the one line below, word for word from "auto-effort:" to its end:\nMSG line 1\nline 2\nThat line is all you send. Your effort stays at medium until your parent answers; keep working. Without a SendMessage tool, carry on at medium.',
-    );
+  it('the tool every sub-agent carries stays under 60 words', () => {
+    expect(BUTTON_ASK.split(/\s+/).length).toBeLessThanOrEqual(60);
+    expect(BUTTON_ASK).toBe('Ask the loop that spawned you for another reasoning effort: the level you need and, in one line, what in the work needs it, or why less is enough. One call is all, the ask is delivered for you. Your effort changes only if your parent grants it, and it may not answer, so keep working.');
   });
 
   it("the main chat's ask refusal names its own effort tool, else /effort", () => {

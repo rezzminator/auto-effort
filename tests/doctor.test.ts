@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe as suite, expect, it } from 'vitest';
 
 // libexec/doctor run by the real /bin/sh against fixture log folders; every line is held to the contract grammar.
-const PLUGIN_ROOT = resolve(__dirname, '../plugins/auto-effort');
+const PLUGIN_ROOT = resolve(__dirname, '../plugins/thinking-harder');
 const DOCTOR = join(PLUGIN_ROOT, 'libexec/doctor');
 const SINCE = '2026-11-30T12:00:00Z';
 const GRAMMAR = /^(ok|WARN|FAIL) [a-z0-9][a-z0-9.-]*: .+$/;
@@ -16,11 +16,11 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) { spawnSync('chmod', ['-R', 'u+rwx', root]); rmSync(root, { recursive: true, force: true }); } });
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'auto-effort-doctor-'));
+  const root = mkdtempSync(join(tmpdir(), 'thinking-harder-doctor-'));
   roots.push(root);
   const home = join(root, 'home');
   mkdirSync(home);
-  return { root, home, dir: join(root, 'auto-effort') };
+  return { root, home, dir: join(root, 'thinking-harder') };
 }
 
 function doctor(env: Record<string, string>, args: string[] = ['--since', SINCE]) {
@@ -30,7 +30,7 @@ function doctor(env: Record<string, string>, args: string[] = ['--since', SINCE]
   return { code: out.status, lines, stderr: out.stderr };
 }
 
-const row = (ts: string, event: string, msg: string) => `${JSON.stringify({ ts, plugin: 'auto-effort', level: 'x', event, msg, where: 'w' })}\n`;
+const row = (ts: string, event: string, msg: string) => `${JSON.stringify({ ts, plugin: 'thinking-harder', level: 'x', event, msg, where: 'w' })}\n`;
 // A pid that just exited: node itself, since /bin/true is missing on macOS.
 const deadPid = () => {
   const { pid, error } = spawnSync(process.execPath, ['-e', '']);
@@ -40,7 +40,7 @@ const deadPid = () => {
 const iso = (epoch: number) => new Date(epoch * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const tail = (home: string) => [
   'ok runtime: /bin/sh runs the log writer, /bin/bash the state keeper',
-  `ok state-file: no state file yet (${home}/.local/state/auto-effort is made at the first write)`,
+  `ok state-file: no state file yet (${home}/.local/state/thinking-harder is made at the first write)`,
   'ok state-files: no state files yet',
 ];
 
@@ -67,15 +67,15 @@ suite('libexec/doctor', () => {
       row('2026-11-30T12:00:00.500Z', 'decision-log-write-failed', 'first') +
       row('2026-12-01T08:00:00.000Z', 'unlisted-error', 'odd') +
       'not json at all\n');
-    writeFileSync(join(dir, 'errors.jsonl.1'), row('2026-12-01T09:30:00.000Z', 'decision-log-write-failed', 'auto-effort: writing "decisions" failed: EROFS\nline two'));
+    writeFileSync(join(dir, 'errors.jsonl.1'), row('2026-12-01T09:30:00.000Z', 'decision-log-write-failed', 'thinking-harder: writing "decisions" failed: EROFS\nline two'));
     writeFileSync(join(dir, 'warnings.jsonl'),
-      row('2026-12-01T10:56:11.123Z', 'state-keeper-failed', 'auto-effort: starting the state file keeper failed: it printed no pid within 2 s') +
+      row('2026-12-01T10:56:11.123Z', 'state-keeper-failed', 'thinking-harder: starting the state file keeper failed: it printed no pid within 2 s') +
       row('2026-12-01T10:00:00.000Z', 'unlisted-warning', 'x') + row('2026-12-01T10:00:01.000Z', 'unlisted-warning', 'y'));
     expect(doctor({ PLUGIN_LOG_DIR: `${root}/`, HOME: home }).lines.slice(1, 6)).toEqual([
-      `FAIL errors: 2 decision-log-write-failed rows since ${SINCE}, last 2026-12-01T09:30:00Z: auto-effort: writing "decisions" failed: EROFS line two — fix: make the plugin log folder writable`,
+      `FAIL errors: 2 decision-log-write-failed rows since ${SINCE}, last 2026-12-01T09:30:00Z: thinking-harder: writing "decisions" failed: EROFS line two — fix: make the plugin log folder writable`,
       `WARN errors: 1 unlisted-error rows since ${SINCE}, last 2026-12-01T08:00:00Z: odd`,
       `WARN errors: 1 rows without a readable ts in ${dir}/errors.jsonl ${dir}/errors.jsonl.1`,
-      `WARN warnings: 1 state-keeper-failed rows since ${SINCE}, last 2026-12-01T10:56:11Z: auto-effort: starting the state file keeper failed: it printed no pid within 2 s — fix: lower the host load; the next prompt starts another keeper`,
+      `WARN warnings: 1 state-keeper-failed rows since ${SINCE}, last 2026-12-01T10:56:11Z: thinking-harder: starting the state file keeper failed: it printed no pid within 2 s — fix: lower the host load; the next prompt starts another keeper`,
       `ok warnings: 2 other warning rows since ${SINCE}`,
     ]);
   });
@@ -154,7 +154,7 @@ suite('libexec/doctor', () => {
   it.each([
     ['an absent log folder', (f: ReturnType<typeof fixture>) => ({ PLUGIN_LOG_DIR: f.root, HOME: f.home }), (f: ReturnType<typeof fixture>) => `ok log-dir: ${f.dir} absent: no rows yet`],
     ['no PLUGIN_LOG_DIR and no HOME', () => ({}), () => 'FAIL log-dir: no PLUGIN_LOG_DIR and no HOME: the plugin has no log folder — fix: set PLUGIN_LOG_DIR or HOME for Claude Code'],
-    ['the HOME fallback', (f: ReturnType<typeof fixture>) => ({ HOME: f.home }), (f: ReturnType<typeof fixture>) => `ok log-dir: ${f.home}/.local/state/auto-effort/logs absent: no rows yet`],
+    ['the HOME fallback', (f: ReturnType<typeof fixture>) => ({ HOME: f.home }), (f: ReturnType<typeof fixture>) => `ok log-dir: ${f.home}/.local/state/thinking-harder/logs absent: no rows yet`],
     ['a log folder it cannot write', (f: ReturnType<typeof fixture>) => { mkdirSync(f.dir, 0o500); return { PLUGIN_LOG_DIR: f.root, HOME: f.home }; }, (f: ReturnType<typeof fixture>) => `FAIL log-dir: ${f.dir} is not writable: no row is written — fix: chmod u+w ${f.dir}`],
   ])('reports %s', (_, env, first) => {
     const f = fixture();
@@ -164,31 +164,36 @@ suite('libexec/doctor', () => {
 
   it.each([
     ['old and young per-session state files', (f: ReturnType<typeof fixture>) => {
-      const state = join(f.home, '.local/state/auto-effort');
+      const state = join(f.home, '.local/state/thinking-harder');
       mkdirSync(state, { recursive: true });
       const now = Date.now() / 1000;
       for (const [name, age] of [['state.old.json', 15 * 86_400], ['state.edge.json', 14 * 86_400 + 7200], ['state.young.json', 14 * 86_400 - 7200], ['state.json', 30 * 86_400], ['other.old.json', 30 * 86_400]] as const) {
         writeFileSync(join(state, name), '{}\n'); utimesSync(join(state, name), now - age, now - age);
       }
-      writeFileSync(join(state, '.auto-effort-retention'), `${SWEPT} state.spared.json\n`);
+      writeFileSync(join(state, '.thinking-harder-retention'), `${SWEPT} state.spared.json\n`);
       return { HOME: f.home };
-    }, (f: ReturnType<typeof fixture>) => `WARN state-files: 2 of 3 per-session state files in ${f.home}/.local/state/auto-effort were over 14 days old at the retention sweep of ${iso(SWEPT)} and are still there — fix: start a session, or delete them: find ${f.home}/.local/state/auto-effort -maxdepth 1 -name 'state.*.json' -mmin +20160 -exec rm -f {} +`],
+    }, (f: ReturnType<typeof fixture>) => `WARN state-files: 2 of 3 per-session state files in ${f.home}/.local/state/thinking-harder were over 14 days old at the retention sweep of ${iso(SWEPT)} and are still there — fix: start a session, or delete them: find ${f.home}/.local/state/thinking-harder -maxdepth 1 -name 'state.*.json' -mmin +20160 -exec rm -f {} +`],
     ['only young per-session state files', (f: ReturnType<typeof fixture>) => {
       mkdirSync(join(f.root, 'st'));
       writeFileSync(join(f.root, 'st', 'effort.s1'), '{}\n');
-      return { HOME: f.home, AUTO_EFFORT_STATE_FILE: join(f.root, 'st', 'effort') };
+      return { HOME: f.home, THINKING_HARDER_STATE_FILE: join(f.root, 'st', 'effort') };
+    }, (f: ReturnType<typeof fixture>) => `ok state-files: 1 per-session state files in ${f.root}/st, none overdue for retention`],
+    ['a state file under the former variable, the new one blank', (f: ReturnType<typeof fixture>) => {
+      mkdirSync(join(f.root, 'st'));
+      writeFileSync(join(f.root, 'st', 'effort.s1'), '{}\n');
+      return { HOME: f.home, THINKING_HARDER_STATE_FILE: ' ', AUTO_EFFORT_STATE_FILE: join(f.root, 'st', 'effort') };
     }, (f: ReturnType<typeof fixture>) => `ok state-files: 1 per-session state files in ${f.root}/st, none overdue for retention`],
     ['a state folder it cannot read', (f: ReturnType<typeof fixture>) => {
       mkdirSync(join(f.root, 'st'), 0o300);
-      return { HOME: f.home, AUTO_EFFORT_STATE_FILE: join(f.root, 'st', 'state.json') };
+      return { HOME: f.home, THINKING_HARDER_STATE_FILE: join(f.root, 'st', 'state.json') };
     }, // The find of this host words the refusal; the doctor passes its first line on.
     (f: ReturnType<typeof fixture>) => `WARN state-files: could not read ${f.root}/st: ${spawnSync('find', [`${f.root}/st`, '-maxdepth', '1'], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } }).stderr.split('\n')[0]}`],
     ['a state folder that is a file', (f: ReturnType<typeof fixture>) => {
       writeFileSync(join(f.root, 'st'), '');
-      return { HOME: f.home, AUTO_EFFORT_STATE_FILE: join(f.root, 'st', 'state.json') };
+      return { HOME: f.home, THINKING_HARDER_STATE_FILE: join(f.root, 'st', 'state.json') };
     }, (f: ReturnType<typeof fixture>) => `WARN state-files: could not read ${f.root}/st: not a directory`],
-    ['a relative state file', (f: ReturnType<typeof fixture>) => ({ HOME: f.home, AUTO_EFFORT_STATE_FILE: 'state.json' }), () => 'WARN state-files: could not read the state folder: state.json is relative'],
-    ['no HOME for the default state file', () => ({ PLUGIN_LOG_DIR: '/nonexistent-auto-effort-logs' }), () => 'WARN state-files: could not read the state folder: HOME is not set'],
+    ['a relative state file', (f: ReturnType<typeof fixture>) => ({ HOME: f.home, THINKING_HARDER_STATE_FILE: 'state.json' }), () => 'WARN state-files: could not read the state folder: state.json is relative'],
+    ['no HOME for the default state file', () => ({ PLUGIN_LOG_DIR: '/nonexistent-thinking-harder-logs' }), () => 'WARN state-files: could not read the state folder: HOME is not set'],
   ])('reports %s', (_, env, line) => {
     const f = fixture();
     const out = doctor(env(f));
@@ -214,7 +219,7 @@ suite('libexec/doctor', () => {
     for (const [name, age] of [...files, ['decisions.jsonl', 30 * DAY], ['info.jsonl', 30 * DAY]] as const) {
       writeFileSync(join(dir, name), '{}\n'); utimesSync(join(dir, name), SWEPT - age, SWEPT - age);
     }
-    if (o.sweep !== undefined) writeFileSync(join(dir, '.auto-effort-retention'), `${o.sweep}\n`);
+    if (o.sweep !== undefined) writeFileSync(join(dir, '.thinking-harder-retention'), `${o.sweep}\n`);
     const at = why === overdue ? ` ${iso(Number(o.sweep!.split(' ')[0]))} and are still there` : '';
     expect(doctor({ PLUGIN_LOG_DIR: root, HOME: home }).lines.filter((l) => l.includes(' decision-logs: '))).toEqual([
       old === 0

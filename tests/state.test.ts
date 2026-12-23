@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { until } from './wait.ts';
-import { KEEPER_ARGV, KEEPER_MARK, stateOf, stateText, type StateInput } from '../plugins/auto-effort/src/state.ts';
+import { KEEPER_ARGV, KEEPER_MARK, stateOf, stateText, type StateInput } from '../plugins/thinking-harder/src/state.ts';
 
 const base: StateInput = { enabled: true, steered: true, pin: null, override: null, turn: { level: 'medium', reason: 'a lookup over logs' } };
 
@@ -12,13 +12,13 @@ const base: StateInput = { enabled: true, steered: true, pin: null, override: nu
 // chat's own level, the automatic rules.
 describe('stateOf', () => {
   const rows: Array<[string, Partial<StateInput>, ReturnType<typeof stateOf>]> = [
-    ['the automatic rules at the turn level', {}, { version: 3, mode: 'auto', level: 'medium', reason: 'a lookup over logs' }],
-    ['no request yet', { turn: null }, { version: 3, mode: 'auto', level: null, reason: 'the next turn starts at its planned level' }],
-    ['the main chat set a level', { override: { level: 'high', reason: 'a refactor across files' }, turn: { level: 'high', reason: 'a refactor across files' } }, { version: 3, mode: 'model', level: 'high', reason: 'a refactor across files' }],
-    ['the main chat set a level before any request', { override: { level: 'xhigh', reason: 'hard proof' }, turn: null }, { version: 3, mode: 'model', level: 'xhigh', reason: 'hard proof' }],
-    ['the user pinned /effort over the main chat', { pin: 'low', override: { level: 'high', reason: 'x' } }, { version: 3, mode: 'pin', level: 'low', reason: 'you set /effort; /effort auto or /auto-effort on resumes' }],
-    ['the user turned it off over a pin and a level', { enabled: false, pin: 'low', override: { level: 'high', reason: 'x' } }, { version: 3, mode: 'off', level: null, reason: 'auto-effort is off; /auto-effort on resumes' }],
-    ['the model gate keeps the model unsteered', { steered: false, override: { level: 'high', reason: 'x' } }, { version: 3, mode: 'off', level: null, reason: 'this model is not steered' }],
+    ['the automatic rules at the turn level', {}, { version: 4, mode: 'auto', level: 'medium', reason: 'a lookup over logs' }],
+    ['no request yet', { turn: null }, { version: 4, mode: 'auto', level: null, reason: 'the next turn starts at its planned level' }],
+    ['the main chat set a level', { override: { level: 'high', reason: 'a refactor across files' }, turn: { level: 'high', reason: 'a refactor across files' } }, { version: 4, mode: 'model', level: 'high', reason: 'a refactor across files' }],
+    ['the main chat set a level before any request', { override: { level: 'xhigh', reason: 'hard proof' }, turn: null }, { version: 4, mode: 'model', level: 'xhigh', reason: 'hard proof' }],
+    ['the user pinned /effort over the main chat', { pin: 'low', override: { level: 'high', reason: 'x' } }, { version: 4, mode: 'pin', level: 'low', reason: 'you set /effort; /effort auto or /thinking-harder on resumes' }],
+    ['the user turned it off over a pin and a level', { enabled: false, pin: 'low', override: { level: 'high', reason: 'x' } }, { version: 4, mode: 'off', level: null, reason: 'Thinking Harder is off; /thinking-harder on resumes' }],
+    ['the model gate keeps the model unsteered', { steered: false, override: { level: 'high', reason: 'x' } }, { version: 4, mode: 'off', level: null, reason: 'this model is not steered' }],
   ];
   it.each(rows)('%s', (_name, change, expected) => {
     expect(stateOf({ ...base, ...change })).toEqual(expected);
@@ -39,11 +39,11 @@ describe('stateOf', () => {
 describe('stateText', () => {
   it('writes the state as one JSON line ending in a newline, with the keeper that vouches for it', () => {
     const at = new Date('2026-10-17T09:30:00.000Z');
-    expect(stateText({ version: 3, mode: 'auto', level: 'medium', reason: 'a lookup over logs' }, 4242, at)).toBe(
-      '{"version":3,"mode":"auto","level":"medium","reason":"a lookup over logs","keeper":4242,"updatedAt":"2026-10-17T09:30:00.000Z"}\n',
+    expect(stateText({ version: 4, mode: 'auto', level: 'medium', reason: 'a lookup over logs' }, 4242, at)).toBe(
+      '{"version":4,"mode":"auto","level":"medium","reason":"a lookup over logs","keeper":4242,"updatedAt":"2026-10-17T09:30:00.000Z"}\n',
     );
-    expect(stateText({ version: 3, mode: 'off', level: null, reason: 'auto-effort is off; /auto-effort on resumes' }, 0, at)).toBe(
-      '{"version":3,"mode":"off","level":null,"reason":"auto-effort is off; /auto-effort on resumes","keeper":0,"updatedAt":"2026-10-17T09:30:00.000Z"}\n',
+    expect(stateText({ version: 4, mode: 'off', level: null, reason: 'Thinking Harder is off; /thinking-harder on resumes' }, 0, at)).toBe(
+      '{"version":4,"mode":"off","level":null,"reason":"Thinking Harder is off; /thinking-harder on resumes","keeper":0,"updatedAt":"2026-10-17T09:30:00.000Z"}\n',
     );
   });
 });
@@ -69,7 +69,7 @@ describe('KEEPER_ARGV', () => {
 
   /** A PATH whose `names` log each call to `calls`, then run `then`, or the real command. */
   const shims = (names: string[], then?: (name: string) => string) => {
-    const bin = mkdtempSync(join(tmpdir(), 'auto-effort-keeper-'));
+    const bin = mkdtempSync(join(tmpdir(), 'thinking-harder-keeper-'));
     dirs.push(bin);
     const calls = join(bin, 'calls');
     writeFileSync(calls, '');
@@ -80,7 +80,7 @@ describe('KEEPER_ARGV', () => {
 
   it('prints its own pid, carries the mark, starts no process to wait, and exits once its parent is gone', async () => {
     expect(KEEPER_ARGV.at(-1)).toBe(KEEPER_MARK);
-    expect(KEEPER_MARK).toBe('auto-effort-keeper');
+    expect(KEEPER_MARK).toBe('thinking-harder-keeper');
     const path = shims(['mktemp', 'mkfifo', 'rm', 'sleep']);
     // A parent that starts the keeper and lives until its stdin closes; the pipe closes once both are gone.
     const parent = spawn('/bin/sh', ['-c', '"$@" & read -r _', 'parent', ...KEEPER_ARGV], { stdio: ['pipe', 'pipe', 'inherit'], env: path.env });

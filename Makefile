@@ -1,7 +1,7 @@
 # Every check ci.yml runs on a develop -> main pull request, run
 # the same way here first. CI's runner has Node 22 already; locally mise gives it.
 RUN := $(if $(CI),,mise exec node@22 --)
-MANIFEST := plugins/auto-effort/.claude-plugin/plugin.json
+MANIFEST := plugins/thinking-harder/.claude-plugin/plugin.json
 
 .PHONY: release-check check release
 

@@ -21,8 +21,8 @@
     }
   },
   "include": [
-    "plugins/auto-effort/src",
-    "plugins/auto-effort/contract.d.ts",
+    "plugins/thinking-harder/src",
+    "plugins/thinking-harder/contract.d.ts",
     "tests"
   ]
 }

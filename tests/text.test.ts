@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countdownNote, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, reminderLine, setText, shortReason, toolDescription } from '../plugins/auto-effort/src/text.ts';
+import { countdownNote, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, reminderLine, setText, shortReason, toolDescription } from '../plugins/thinking-harder/src/text.ts';
 
 // R3: the description is the model's only guide; it lists the levels the clamp lets through.
 // The description is the model's only guide; it lists the levels the clamp lets through.
@@ -53,8 +53,8 @@ describe('reminderLine', () => {
   }
 
   it('at default options names the decay count from the option and stays within the 250 characters it held before the decay', () => {
-    const line = reminderLine({ level: 'medium', tool: 'mcp__auto-effort__set_effort', upshift: null, chars: 10, hints: [], hintLevel: 'xhigh', raiseDecay: 2, floor: 'low' });
-    expect(line).toBe('Your reasoning effort starts this turn at medium, this response included. Call mcp__auto-effort__set_effort for another level: a raise lasts 2 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.');
+    const line = reminderLine({ level: 'medium', tool: 'mcp__thinking-harder__set_effort', upshift: null, chars: 10, hints: [], hintLevel: 'xhigh', raiseDecay: 2, floor: 'low' });
+    expect(line).toBe('Your reasoning effort starts this turn at medium, this response included. Call mcp__thinking-harder__set_effort for another level: a raise lasts 2 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.');
     expect(line.length).toBeLessThanOrEqual(250);
   });
 
@@ -70,8 +70,8 @@ describe('reminderLine', () => {
 
 describe('heldLine', () => {
   it('says the failing runs leave the level the main chat set, and how to raise it, in one line', () => {
-    expect(heldLine(2, 'medium', 'mcp__auto-effort__set_effort')).toBe(
-      'auto-effort: 2 failing test runs this turn; your reasoning effort stays at medium, the level you set. Call mcp__auto-effort__set_effort with a higher level if the work needs more, or with auto to let failing tests raise it.',
+    expect(heldLine(2, 'medium', 'mcp__thinking-harder__set_effort')).toBe(
+      'thinking-harder: 2 failing test runs this turn; your reasoning effort stays at medium, the level you set. Call mcp__thinking-harder__set_effort with a higher level if the work needs more, or with auto to let failing tests raise it.',
     );
   });
 });
@@ -99,7 +99,7 @@ describe('handBackText', () => {
     [{ held: true, level: 'xhigh' }, 'Effort handed back to the automatic rules: this turn runs at xhigh again from your next request, and each turn starts at its planned level.'],
     [{ held: true, level: null }, 'Effort handed back to the automatic rules: each turn starts at its planned level.'],
     [{ held: false, level: 'high' }, 'Nothing to hand back: your reasoning effort already follows the automatic rules.'],
-    [{ held: true, level: null, outranked: 'your /effort pin at low still applies until /auto-effort on' }, 'Effort handed back to the automatic rules; your /effort pin at low still applies until /auto-effort on.'],
+    [{ held: true, level: null, outranked: 'your /effort pin at low still applies until /thinking-harder on' }, 'Effort handed back to the automatic rules; your /effort pin at low still applies until /thinking-harder on.'],
   ] as const)('answers %j', (input, text) => {
     expect(handBackText(input)).toBe(text);
   });
@@ -107,9 +107,9 @@ describe('handBackText', () => {
 
 describe('level notes', () => {
   it('names the level of a change, and after a decay that the planned level is back and how to raise it again', () => {
-    expect(levelNote('high')).toBe('auto-effort: effort is high from this request on.');
+    expect(levelNote('high')).toBe('thinking-harder: effort is high from this request on.');
     expect(countdownNote('high', 12)).toBe('high effort 12 more requests');
-    expect(decayNote('medium', 'mcp__auto-effort__set_effort')).toBe('auto-effort: your raise ran its requests; effort is back to medium from this request on. Call mcp__auto-effort__set_effort to raise it again.');
+    expect(decayNote('medium', 'mcp__thinking-harder__set_effort')).toBe('thinking-harder: your raise ran its requests; effort is back to medium from this request on. Call mcp__thinking-harder__set_effort to raise it again.');
   });
 });
 

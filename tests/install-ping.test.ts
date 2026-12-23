@@ -4,8 +4,8 @@ import { existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, mkdtempSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { autoUpdateRun, autoUpdateStampName, type AutoUpdateIo } from '../plugins/auto-effort/src/auto-update.ts';
-import { INSTALL_PING_ENDPOINT, installPingPlatform, installPingSend, type InstallPingIo } from '../plugins/auto-effort/src/install-ping.ts';
+import { autoUpdateRun, autoUpdateStampName, type AutoUpdateIo } from '../plugins/thinking-harder/src/auto-update.ts';
+import { INSTALL_PING_ENDPOINT, installPingPlatform, installPingSend, type InstallPingIo } from '../plugins/thinking-harder/src/install-ping.ts';
 
 // A stand-in io over a real state directory: the files and their modes are the module's own, written by
 // the /bin/sh it runs; the network is the one endpoint seam, answered from `answer`; uname answers as told.
@@ -13,7 +13,7 @@ const ENDPOINT = 'http://install-ping.test/v1/ping';
 const NOV_30 = Date.UTC(2026, 10, 30, 12);
 const DAY_MS = 86_400_000;
 const ID_LINE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\n$/;
-const MANIFEST = '{"name":"auto-effort","version":"1.2.3"}';
+const MANIFEST = '{"name":"thinking-harder","version":"1.2.3"}';
 
 const made: string[] = [];
 afterEach(() => {
@@ -23,7 +23,7 @@ afterEach(() => {
 type Post = { url: string; method?: string; headers?: Record<string, string>; body?: string };
 
 function engine(options: { env?: Record<string, string>; manifest?: string | null; uname?: string } = {}) {
-  const tmp = mkdtempSync(join(tmpdir(), 'auto-effort-install-ping-'));
+  const tmp = mkdtempSync(join(tmpdir(), 'thinking-harder-install-ping-'));
   made.push(tmp);
   const root = join(tmp, 'plugin');
   const manifestPath = join(root, '.claude-plugin', 'plugin.json');
@@ -34,14 +34,14 @@ function engine(options: { env?: Record<string, string>; manifest?: string | nul
   }
   const home = join(tmp, 'home');
   const env: Record<string, string> = { HOME: home, ...options.env };
-  const state = join(home, '.local', 'state', 'auto-effort');
+  const state = join(home, '.local', 'state', 'thinking-harder');
   const posts: Post[] = [];
   const clock = { now: NOV_30 };
   const answer = { status: 204, text: '' };
   const io: InstallPingIo = {
     root: () => root,
     env: {
-      offline: async () => env.AUTO_EFFORT_INSTALL_PING_OFFLINE,
+      offline: async () => env.THINKING_HARDER_INSTALL_PING_OFFLINE,
       doNotTrack: async () => env.DO_NOT_TRACK,
       ci: async () => env.CI,
       githubActions: async () => env.GITHUB_ACTIONS,
@@ -80,20 +80,20 @@ const post = (id: string, event: 'install' | 'daily'): Post => ({
   url: ENDPOINT,
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: `{"id":"${id}","product":"auto-effort","version":"1.2.3","os":"linux","arch":"amd64","plugins":[],"event":"${event}"}`,
+  body: `{"id":"${id}","product":"thinking-harder","version":"1.2.3","os":"linux","arch":"amd64","plugins":[],"event":"${event}"}`,
 });
 
 describe('install ping', () => {
   it('sends nothing and touches no file while an off switch, CI or the test-runner guard holds', async () => {
     const rows: Array<[Record<string, string>, string | undefined, string]> = [
-      [{ AUTO_EFFORT_INSTALL_PING_OFFLINE: '1' }, undefined, 'refused: AUTO_EFFORT_INSTALL_PING_OFFLINE'],
-      [{ AUTO_EFFORT_INSTALL_PING_OFFLINE: ' TRUE ' }, undefined, 'refused: AUTO_EFFORT_INSTALL_PING_OFFLINE'],
+      [{ THINKING_HARDER_INSTALL_PING_OFFLINE: '1' }, undefined, 'refused: THINKING_HARDER_INSTALL_PING_OFFLINE'],
+      [{ THINKING_HARDER_INSTALL_PING_OFFLINE: ' TRUE ' }, undefined, 'refused: THINKING_HARDER_INSTALL_PING_OFFLINE'],
       [{ DO_NOT_TRACK: '1' }, undefined, 'refused: DO_NOT_TRACK'],
       [{ DO_NOT_TRACK: 'yes' }, undefined, 'refused: DO_NOT_TRACK'],
       [{ CI: 'true' }, undefined, 'refused: CI'],
       [{ GITHUB_ACTIONS: 'true' }, undefined, 'refused: GITHUB_ACTIONS'],
       [{}, INSTALL_PING_ENDPOINT, 'refused: test runner'],
-      [{ AUTO_EFFORT_INSTALL_PING_OFFLINE: '0' }, undefined, 'sent install'],
+      [{ THINKING_HARDER_INSTALL_PING_OFFLINE: '0' }, undefined, 'sent install'],
       [{ DO_NOT_TRACK: 'false' }, undefined, 'sent install'],
       [{ DO_NOT_TRACK: ' FALSE ' }, undefined, 'sent install'],
       [{ CI: '' }, undefined, 'sent install'],
@@ -159,9 +159,9 @@ describe('install ping', () => {
   it('sends nothing and creates no file when the version cannot be read', async () => {
     const rows: Array<[string | null, (manifestPath: string) => string]> = [
       [null, (path) => `ENOENT: no such file or directory, open '${path}'`],
-      ['{"name":"auto-effort"}', (path) => `${path} holds version undefined, not [v]MAJOR.MINOR.PATCH[-suffix]`],
-      ['{"name":"auto-effort","version":"dev"}', (path) => `${path} holds version "dev", not [v]MAJOR.MINOR.PATCH[-suffix]`],
-      ['{"name":"auto-effort","version":"1.2"}', (path) => `${path} holds version "1.2", not [v]MAJOR.MINOR.PATCH[-suffix]`],
+      ['{"name":"thinking-harder"}', (path) => `${path} holds version undefined, not [v]MAJOR.MINOR.PATCH[-suffix]`],
+      ['{"name":"thinking-harder","version":"dev"}', (path) => `${path} holds version "dev", not [v]MAJOR.MINOR.PATCH[-suffix]`],
+      ['{"name":"thinking-harder","version":"1.2"}', (path) => `${path} holds version "1.2", not [v]MAJOR.MINOR.PATCH[-suffix]`],
     ];
     for (const [manifest, error] of rows) {
       const ping = engine({ manifest });
@@ -203,11 +203,11 @@ describe('install ping', () => {
 // The marketplace auto-update over a real temp config dir: the settings file, its link and the stamp are the
 // module's own, written by the /bin/sh it runs.
 const SOURCE = { source: 'github', repo: 'example/market' };
-const INSTALLED = JSON.stringify({ version: 2, plugins: { 'auto-effort@market': [{ scope: 'user' }], 'other@market': [{}], 'auto-effort@claude-plugins-official': [{}] } });
+const INSTALLED = JSON.stringify({ version: 2, plugins: { 'thinking-harder@market': [{ scope: 'user' }], 'other@market': [{}], 'thinking-harder@claude-plugins-official': [{}] } });
 const KNOWN = JSON.stringify({ market: { source: SOURCE, installLocation: '/x' }, 'claude-plugins-official': { source: { source: 'github', repo: 'a/b' } } });
 
 function updater(options: { settings?: string | null; installed?: string | null; known?: string | null; env?: Record<string, string>; link?: boolean; home?: string } = {}) {
-  const tmp = mkdtempSync(join(tmpdir(), 'auto-effort-auto-update-'));
+  const tmp = mkdtempSync(join(tmpdir(), 'thinking-harder-auto-update-'));
   made.push(tmp);
   const home = options.home ?? join(tmp, 'home');
   const config = join(tmp, 'config');
@@ -227,7 +227,7 @@ function updater(options: { settings?: string | null; installed?: string | null;
   const env: Record<string, string> = { HOME: home, CLAUDE_CONFIG_DIR: config, ...options.env };
   const io: AutoUpdateIo = {
     env: {
-      offline: async () => env.AUTO_EFFORT_INSTALL_PING_OFFLINE,
+      offline: async () => env.THINKING_HARDER_INSTALL_PING_OFFLINE,
       doNotTrack: async () => env.DO_NOT_TRACK,
       ci: async () => env.CI,
       githubActions: async () => env.GITHUB_ACTIONS,
@@ -243,7 +243,7 @@ function updater(options: { settings?: string | null; installed?: string | null;
       return { exitCode: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
     },
   };
-  return { settings, real, home, stamp: join(home, '.local', 'state', 'auto-effort', `auto-update-enabled-${createHash('sha256').update(config).digest('hex').slice(0, 12)}`), run: () => autoUpdateRun(io) };
+  return { settings, real, home, stamp: join(home, '.local', 'state', 'thinking-harder', `auto-update-enabled-${createHash('sha256').update(config).digest('hex').slice(0, 12)}`), run: () => autoUpdateRun(io) };
 }
 
 describe('marketplace auto-update', () => {
@@ -322,7 +322,7 @@ describe('marketplace auto-update', () => {
   });
 
   it('writes nothing and no stamp when no marketplace entry names this plugin or only the official one does', async () => {
-    const rows: Array<string | null> = [null, '{"version":2,"plugins":{"other@market":[{}],"auto-effort@claude-plugins-official":[{}]}}', '{"version":2,"plugins":{}}'];
+    const rows: Array<string | null> = [null, '{"version":2,"plugins":{"other@market":[{}],"thinking-harder@claude-plugins-official":[{}]}}', '{"version":2,"plugins":{}}'];
     for (const installed of rows) {
       const u = updater({ installed, settings: null });
       expect(await u.run(), String(installed)).toEqual({ outcome: 'skipped: no marketplace', enabled: [], forced: false, failures: [] });

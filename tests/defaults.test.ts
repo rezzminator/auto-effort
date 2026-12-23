@@ -1,15 +1,15 @@
 // Node's own URL: the plugin API types declare a global one too, and TypeScript 7 may pick that for a test.
 import { URL } from 'node:url';
-import { OPTION_DEFAULTS as DEFAULTS, OPTION_KEYS as SETTING_KEYS } from '../plugins/auto-effort/src/options.ts';
+import { OPTION_DEFAULTS as DEFAULTS, OPTION_KEYS as SETTING_KEYS } from '../plugins/thinking-harder/src/options.ts';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { envName } from '../plugins/auto-effort/src/settings.ts';
+import { envName } from '../plugins/thinking-harder/src/settings.ts';
 
 // R12: every knob is a plugin option. Defaults agree in three places: src/settings.ts, plugin.json's userConfig and the README table,
 // which also names the environment variable each option reads.
 const root = new URL('../', import.meta.url);
-const manifest = JSON.parse(readFileSync(new URL('plugins/auto-effort/.claude-plugin/plugin.json', root), 'utf8'));
-const readmes = ['README.md', 'plugins/auto-effort/README.md'].map((path) => [path, readFileSync(new URL(path, root), 'utf8')] as const);
+const manifest = JSON.parse(readFileSync(new URL('plugins/thinking-harder/.claude-plugin/plugin.json', root), 'utf8'));
+const readmes = ['README.md', 'plugins/thinking-harder/README.md'].map((path) => [path, readFileSync(new URL(path, root), 'utf8')] as const);
 
 describe('plugin options', () => {
   it('declares exactly the settings, each with its default', () => {
