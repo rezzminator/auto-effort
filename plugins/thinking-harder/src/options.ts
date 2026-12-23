@@ -18,6 +18,11 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
 const textOf = (read: ReadValue | undefined): string | undefined => read?.ok && typeof read.value === 'string' && read.value.trim() !== '' ? read.value : undefined;
 /** The name a variable had under auto-effort: read while the new one is unset. */
 const formerEnvName = (name: string): string => name.replace(/^THINKING_HARDER_/, 'AUTO_EFFORT_');
+/** Which of `names` the `env` of this `settings.json` text still sets. Throws for a text that is no JSON. */
+export function namesSet(settings: string, names: readonly string[]): string[] {
+  const env = (JSON.parse(settings) as { env?: Record<string, unknown> } | null)?.env ?? {};
+  return names.filter((name) => Object.hasOwn(env, name));
+}
 const defaultsOf = (scope: Scope): Values => scope === 'main' ? MAIN_DEFAULTS : SUBAGENT_DEFAULTS;
 const target = (key?: string): string => `pluginConfigs["thinking-harder@…"].options${key === undefined ? '' : `.${key}`}`;
 

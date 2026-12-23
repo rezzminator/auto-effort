@@ -62,6 +62,6 @@ declare module 'claude-code' {
   interface PluginState {
     // The former name's values, only read: a resumed chat takes them over.
     'auto-effort': { session: StateFamily<ThinkingHarderSession>; pin: StateFamily<{ level: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | number | null }> };
-    'thinking-harder': { loop: StateFamily<ThinkingHarderLoop | null>; asks: StateFamily<readonly ThinkingHarderAsk[]>; /** By ask: true once a copy of the plugin took its delivery, so a reload never repeats it; one in the instant between this mark and the send drops the ask. */ told: StateFamily<boolean>; /** What one effort call did, by tool_use_id: its transcript row draws it. */ call: StateFamily<ThinkingHarderCall>; session: StateFamily<ThinkingHarderSession>; pin: StateFamily<{ level: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | number | null }> };
+    'thinking-harder': { loop: StateFamily<ThinkingHarderLoop | null>; asks: StateFamily<readonly ThinkingHarderAsk[]>; /** By ask: true once a copy of the plugin took its delivery, so a reload never repeats it; one in the instant between this mark and the send drops the ask. */ told: StateFamily<boolean>; /** What one effort call did, by tool_use_id: its transcript row draws it. */ call: StateFamily<ThinkingHarderCall>; /** By session id: the variables of the former name were said. */ formerSaid: StateFamily<boolean>; session: StateFamily<ThinkingHarderSession>; pin: StateFamily<{ level: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | number | null }> };
   }
 }

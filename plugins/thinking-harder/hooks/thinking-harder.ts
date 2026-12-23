@@ -1,4 +1,4 @@
-import { projectOptions, resolveOptions, type Scope, type ReadValue } from '../src/options';
+import { projectOptions, resolveOptions, type Scope, type ReadValue, namesSet } from '../src/options';
 import type { ThinkingHarderLoop, ThinkingHarderSession } from '../contract';
 import type { ConfigRow, EngineInterface, Register, ModelCompleteRequest, ModelCompleteResult, On, PluginOptions } from 'claude-code';
 import type { Usage } from '../src/canary';
@@ -686,7 +686,7 @@ async function syncMarks($: EngineInterface, st: State, changed: readonly string
  */
 async function saveMarks($: EngineInterface, st: State, changed: readonly string[]): Promise<boolean> {
   const saving = st.marksSaving.then(() => syncMarks($, st, changed));
-  // This save's failure is said below, by the caller that awaits it; the next save still runs.
+  // This save's failure is said below; the next save still runs.
   st.marksSaving = saving.catch(() => undefined);
   try {
     await saving;
@@ -697,13 +697,40 @@ async function saveMarks($: EngineInterface, st: State, changed: readonly string
   }
 }
 
-// One notice a session while variables of the former name are what is read, naming each and its new name.
-function sayFormerNames($: EngineInterface, st: State, names: readonly string[]): void {
+// One notice a session while variables of the former name are what is read, naming each and its new name. `$.state`
+// outlives a plugin reload. A warning while the seat's settings.json still sets one, or cannot be read; else info, as only
+// this chat's environment still holds it.
+async function sayFormerNames($: EngineInterface, st: State, names: readonly string[]): Promise<void> {
   const session = st.sessionId ?? '';
   if (names.length === 0 || st.formerNamesSaid === session) return;
   st.formerNamesSaid = session;
-  const list = names.map((name) => `${name} (now ${name.replace(/^AUTO_EFFORT_/, 'THINKING_HARDER_')})`).join(', ');
-  plog($, st, 'warning', 'renamed-variable', `${PLUGIN}: ${RENAMED_FROM} was renamed ${PLUGIN}; still reading ${list}. Rename ${names.length === 1 ? 'it' : 'them'}: a later release stops reading the old ${names.length === 1 ? 'name' : 'names'}`, 'hooks/thinking-harder.ts#sayFormerNames', { names: [...names] }, true);
+  try {
+    const ref = { plugin: 'thinking-harder', key: 'formerSaid', id: st.sessionId ?? (await $.session.id()) } as const;
+    if ((await $.state.get(ref)).value === true) return;
+    await $.state.set(ref, true);
+  } catch (error) {
+    note($, st, 'debug', 'former-said-unkept', 'hooks/thinking-harder.ts#sayFormerNames', 'keeping that the old variables were said', error, 'they are said again after a reload');
+  }
+  const held = await formerNamesSet($, st, names);
+  const listed = held.length > 0 ? held : names;
+  const list = listed.map((name) => `${name} (now ${name.replace(/^AUTO_EFFORT_/, 'THINKING_HARDER_')})`).join(', ');
+  const then = held.length > 0 ? `Rename ${listed.length === 1 ? 'it' : 'them'}: a later release stops reading the old ${listed.length === 1 ? 'name' : 'names'}` : 'The user settings.json no longer sets it: reopening this chat clears this, unless a shell or a project or managed setting still does';
+  plog($, st, held.length > 0 ? 'warning' : 'info', 'renamed-variable', `${PLUGIN}: ${RENAMED_FROM} was renamed ${PLUGIN}; still reading ${list}. ${then}`, 'hooks/thinking-harder.ts#sayFormerNames', { names: [...listed] }, held.length > 0);
+}
+
+// Which of `names` the seat's settings.json `env` still sets; all of them when that cannot be told.
+async function formerNamesSet($: EngineInterface, st: State, names: readonly string[]): Promise<readonly string[]> {
+  try {
+    const configDir = await $.env.get('CLAUDE_CONFIG_DIR');
+    const home = await $.env.get('HOME');
+    const base = configDir || (home ? `${home}/.claude` : '');
+    if (base === '') return names;
+    const path = `${base}/settings.json`;
+    return (await $.fs.exists(path)) ? namesSet(await $.fs.read(path), names) : [];
+  } catch (error) {
+    note($, st, 'debug', 'settings-unreadable', 'hooks/thinking-harder.ts#formerNamesSet', 'reading settings.json', error, 'the old variables count as still set');
+    return names;
+  }
 }
 
 // The environment variables of the options, each spelled as a string literal (Claude Code reads the names off the source)
@@ -714,8 +741,9 @@ async function currentEnv($: EngineInterface, st: State, options = st.options, r
   st.optionErrors = merged.errors;
   st.env = merged.env as EnvValues;
   st.envNames = merged.envNames;
-  sayFormerNames($, st, merged.legacy);
-  return st.env;
+  const env = st.env; // this call's own: a concurrent one replaces st.env while the notice is said
+  await sayFormerNames($, st, merged.legacy);
+  return env;
 }
 
 /** The option layer: the `/config` rows of this plugin, by option. */

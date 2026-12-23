@@ -1897,6 +1897,7 @@ suite('what auto-effort left behind, at load', () => {
     e.$.process.run = async (argv: string[]) => { ran.push(argv); return run(argv); };
     e.files.set(STORE, '');
     e.files.set(`${STORE}/auto-effort_professor-1.json`, JSON.stringify({ state: { unsafe: { [OPUS]: mark }, probation: {}, graduated: ['claude-x'] } }));
+    e.files.set('/fake-home/u/.claude/settings.json', JSON.stringify({ env: { AUTO_EFFORT_PLAN_LEVEL: 'high' } }));
     Object.assign(e.$.fs, { list: async () => [{ name: 'auto-effort_professor-1.json', kind: 'file' }, { name: 'auto-effort-control_professor-2.json', kind: 'file' }] });
     await e.start();
     await e.prompt();
@@ -1905,6 +1906,24 @@ suite('what auto-effort left behind, at load', () => {
     expect(e.store.get('state')).toEqual({ unsafe: { [OPUS]: mark }, probation: {}, graduated: ['claude-x'] });
     expect(e.logged.filter((row) => row.event === 'renamed-variable').map((row) => row.msg)).toEqual(['thinking-harder: auto-effort was renamed thinking-harder; still reading AUTO_EFFORT_PLAN_LEVEL (now THINKING_HARDER_PLAN_LEVEL). Rename it: a later release stops reading the old name']);
     expect(await e.step({ model: 'claude-sonnet-5-5' })).toMatchObject({ effort: 'high' });
+  });
+
+  const rename = 'thinking-harder: auto-effort was renamed thinking-harder; still reading AUTO_EFFORT_PLAN_LEVEL (now THINKING_HARDER_PLAN_LEVEL). Rename it: a later release stops reading the old name';
+  const reopen = 'thinking-harder: auto-effort was renamed thinking-harder; still reading AUTO_EFFORT_PLAN_LEVEL (now THINKING_HARDER_PLAN_LEVEL). The user settings.json no longer sets it: reopening this chat clears this, unless a shell or a project or managed setting still does';
+  it.each<[string, string | undefined, string, string]>([
+    ['the settings still set the old name', JSON.stringify({ env: { AUTO_EFFORT_PLAN_LEVEL: 'high' } }), 'warning', rename],
+    ['the settings set the new one', JSON.stringify({ env: { THINKING_HARDER_PLAN_LEVEL: 'high' } }), 'info', reopen],
+    ['there is no settings file', undefined, 'info', reopen],
+    ['the settings file does not parse', '{broken', 'warning', rename],
+  ])('says the old variables once a session, a reload included: %s', async (_name, settings, level, msg) => {
+    const e = engine({}, { env: { HOME: '/fake-home/u', AUTO_EFFORT_PLAN_LEVEL: 'high' } });
+    if (settings !== undefined) e.files.set('/fake-home/u/.claude/settings.json', settings);
+    await e.start();
+    await e.prompt();
+    e.reload();
+    await e.start();
+    await e.prompt();
+    expect(e.logged.filter((row) => row.event === 'renamed-variable').map((row) => [row.level, row.msg])).toEqual([[level, msg]]);
   });
 
   it('takes over the on/off a resumed chat kept under the former name, and writes it under this one', async () => {
