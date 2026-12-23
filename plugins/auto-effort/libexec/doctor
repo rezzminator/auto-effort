@@ -80,9 +80,10 @@ PLUGIN_LOCKS=''
 
 # The plugin's own checks (contract § Checks 6), printed with `say`; $LOG_DIR is the resolved log folder.
 plugin_checks() {
-  # The keeper, the plugin log writer and the decision-log retention all run /bin/sh.
-  if [ -x /bin/sh ]; then say ok runtime '/bin/sh runs the state keeper and the log writer'
-  else say FAIL runtime '/bin/sh is missing: the state keeper and the plugin log cannot run' 'restore /bin/sh'; fi
+  # The plugin log writer and the retention run /bin/sh, the state keeper /bin/bash.
+  if [ ! -x /bin/sh ]; then say FAIL runtime '/bin/sh is missing: the plugin log and the retention cannot run' 'restore /bin/sh'
+  elif [ ! -x /bin/bash ]; then say FAIL runtime '/bin/bash is missing: the state keeper cannot run, so a status line shows the state stale' 'install bash at /bin/bash'
+  else say ok runtime '/bin/sh runs the log writer, /bin/bash the state keeper'; fi
 
   # The state file a status line reads: AUTO_EFFORT_STATE_FILE, else the default (a pluginConfigs stateFile is not read).
   # A blank variable is absent, as the plugin reads it.
@@ -101,16 +102,32 @@ plugin_checks() {
       say WARN state-files "could not read the state folder: $sf is relative" ;;
   esac
 
-  # Decision logs past the 14 days retention (src/log.ts RETENTION_DAYS), deleted at each session start.
-  if [ -d "$LOG_DIR" ]; then
-    if ! all=$(find "$LOG_DIR" -maxdepth 1 -type f -name 'decisions.*.jsonl' 2>&1); then say WARN decision-logs "could not list $LOG_DIR: $(first_line "$all")"
-    elif ! old=$(find "$LOG_DIR" -maxdepth 1 -type f -name 'decisions.*.jsonl' -mmin +20160 2>&1); then say WARN decision-logs "could not list $LOG_DIR: $(first_line "$old")"
-    else
-      n_all=$(count_lines "$all"); n_old=$(count_lines "$old")
-      if [ "$n_old" -gt 0 ]; then say WARN decision-logs "$n_old of $n_all decision logs in $LOG_DIR are older than 14 days: retention runs at each session start" "start a session, or delete them: find $LOG_DIR -maxdepth 1 -name 'decisions.*.jsonl' -mmin +20160 -exec rm -f {} +"
-      else say ok decision-logs "$n_all decision logs, none older than 14 days"; fi
-    fi
+  # Decision logs the 14 days retention (src/log.ts RETENTION_DAYS) should have deleted.
+  if [ -d "$LOG_DIR" ]; then check_retention decision-logs "$LOG_DIR" 'decisions.*.jsonl' 'decision logs' "decision logs in $LOG_DIR"
   else say ok decision-logs 'no decision logs yet'; fi
+}
+
+# Retention deletes at each session start, so a file that passes 14 days between two starts is no fault. Each sweep
+# records `{epoch} {spared glob}` in the folder (src/log.ts SWEEP_RECORD): only a file that was past 14 days then, and
+# not spared, is one it should have removed. With no readable record, only a file past twice the age counts.
+# Arguments: row name, folder, glob, what is counted, where they are, the verb of a failed look.
+check_retention() {
+  swept=; spare=
+  if [ -f "$2/.auto-effort-retention" ]; then read -r swept spare < "$2/.auto-effort-retention" || :; fi
+  if is_pid "$swept" && [ "$swept" -le "$NOW" ]; then
+    mins=$((20160 + (NOW - swept) / 60 + 1))
+    why="were over 14 days old at the retention sweep of $(epoch_iso "$swept") and are still there"
+  else
+    mins=40320; spare=
+    why='are older than 28 days and no retention sweep is recorded'
+  fi
+  if ! all=$(find "$2" -maxdepth 1 -type f -name "$3" 2>&1); then say WARN "$1" "could not ${6:-list} $2: $(first_line "$all")"
+  elif ! old=$(find "$2" -maxdepth 1 -type f -name "$3" ! -name "$spare" -mmin +"$mins" 2>&1); then say WARN "$1" "could not ${6:-list} $2: $(first_line "$old")"
+  else
+    n_all=$(count_lines "$all"); n_old=$(count_lines "$old")
+    if [ "$n_old" -gt 0 ]; then say WARN "$1" "$n_old of $n_all $5 $why" "start a session, or delete them: find $2 -maxdepth 1 -name '$3' -mmin +20160 -exec rm -f {} +"
+    else say ok "$1" "$n_all $4, none overdue for retention"; fi
+  fi
 }
 
 # The state file's folder: absent is fine (the first write makes it), present must be a writable directory.
@@ -121,17 +138,13 @@ check_state_dir() {
   else say FAIL state-file "$d is not a writable directory: status lines show no effort" "chmod u+w $d, or set stateFile elsewhere"; fi
 }
 
-# Per-session state files (`{stem}.*{ext}` beside the state file, src/log.ts retentionArgv) past the 14 days retention.
+# Per-session state files (`{stem}.*{ext}` beside the state file, src/log.ts retentionArgv) retention should have deleted.
 check_state_files() {
   d=$(dirname -- "$1"); b=$(basename -- "$1")
   case $b in ?*.*) g="${b%.*}.*.${b##*.}" ;; *) g="$b.*" ;; esac
   if [ ! -e "$d" ]; then say ok state-files 'no state files yet'; return; fi
   if [ ! -d "$d" ]; then say WARN state-files "could not read $d: not a directory"; return; fi
-  if ! all=$(find "$d" -maxdepth 1 -type f -name "$g" 2>&1); then say WARN state-files "could not read $d: $(first_line "$all")"; return; fi
-  if ! old=$(find "$d" -maxdepth 1 -type f -name "$g" -mmin +20160 2>&1); then say WARN state-files "could not read $d: $(first_line "$old")"; return; fi
-  n_all=$(count_lines "$all"); n_old=$(count_lines "$old")
-  if [ "$n_old" -gt 0 ]; then say WARN state-files "$n_old of $n_all per-session state files in $d are older than 14 days: retention runs at each session start" "start a session, or delete them: find $d -maxdepth 1 -name '$g' -mmin +20160 -exec rm -f {} +"
-  else say ok state-files "$n_all per-session state files in $d, none older than 14 days"; fi
+  check_retention state-files "$d" "$g" "per-session state files in $d" "per-session state files in $d" read
 }
 
 # ---- shared: identical in every copy below this line ---------------------------------------------------------------

@@ -12,9 +12,21 @@ export type Plan = {
   hintSources: string[];
 };
 
-export function planFor(settings: Settings, compiled: Compiled, text: string): Plan {
-  const pattern = compiled.upshift.some((re) => re.test(text));
-  const long = settings.planUpshiftChars > 0 && text.length > settings.planUpshiftChars;
+/** Who sent a prompt, as the engine stamps it (`PromptOrigin.kind`); absent on an engine that does not stamp it. */
+export type Origin = { kind: string };
+
+/**
+ * The upshift is for a prompt a person sent: typed or queued at the composer, through Remote Control, or the owner's Slack
+ * ping. An unstamped prompt counts as one; a sub-agent's, a task notification, a peer's, `sdk` and a plugin's do not.
+ */
+export function humanOrigin(origin: Origin | undefined): boolean {
+  return origin === undefined || origin.kind === 'composer' || origin.kind === 'bridge' || origin.kind === 'slack-ping';
+}
+
+export function planFor(settings: Settings, compiled: Compiled, text: string, origin?: Origin): Plan {
+  const human = humanOrigin(origin);
+  const pattern = human && compiled.upshift.some((re) => re.test(text));
+  const long = human && settings.planUpshiftChars > 0 && text.length > settings.planUpshiftChars;
   const upshift = pattern ? 'pattern' : long ? 'length' : null;
   const wanted: Effort = upshift !== null && rank(settings.planLevel) < rank('xhigh') ? 'xhigh' : settings.planLevel;
   const level = clamp(wanted, settings.floor, settings.ceiling);

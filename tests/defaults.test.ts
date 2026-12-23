@@ -1,3 +1,5 @@
+// Node's own URL: the plugin API types declare a global one too, and TypeScript 7 may pick that for a test.
+import { URL } from 'node:url';
 import { OPTION_DEFAULTS as DEFAULTS, OPTION_KEYS as SETTING_KEYS } from '../plugins/auto-effort/src/options.ts';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';

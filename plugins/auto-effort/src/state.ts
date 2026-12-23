@@ -13,8 +13,13 @@ export const KEEPER_MARK = 'auto-effort-keeper';
 /**
  * The keeper, a child the adapter starts for the plugin's life: the host kills it when the plugin's hooks unload, and
  * it exits within two seconds of the process that started it. Its first output is its own pid.
+ *
+ * It waits in bash's `read -t` on a FIFO it holds both ends of, so a wait starts no process (`sleep` is one every two
+ * seconds per chat); a FIFO it cannot make ends it, never a loop that does not wait. Bash 3.2 (macOS) has all of it;
+ * `-p` keeps a `BASH_ENV` script from printing ahead of the pid.
  */
-export const KEEPER_ARGV: readonly string[] = ['/bin/sh', '-c', 'echo $$; while kill -0 "$PPID" 2>/dev/null; do sleep 2; done', KEEPER_MARK];
+export const KEEPER_SCRIPT = 'echo $$; f=$(mktemp -u) && mkfifo "$f" || exit 1; exec 3<>"$f" || { rm -f "$f"; exit 1; }; rm -f "$f"; while kill -0 "$PPID" 2>/dev/null; do read -t 2 _ <&3; done';
+export const KEEPER_ARGV: readonly string[] = ['/bin/bash', '-p', '-c', KEEPER_SCRIPT, KEEPER_MARK];
 
 /**
  * `auto`: the automatic rules (the planning level, test-failure rises); `model`: the main chat's own level, set with

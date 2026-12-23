@@ -578,6 +578,21 @@ describe('turn reminder (R4)', () => {
     expect(r.step('t2', 0).plan).toMatchObject({ level: 'xhigh', reason: 'planning: prompt asks for thought', newTurn: true });
   });
 
+  it('plans a long prompt from a machine origin at the planning level, typed to wait or delivered into the turn, and a person\'s at xhigh', () => {
+    const long = 'x'.repeat(2000);
+    const r = rig({ planUpshiftChars: 1500 });
+    r.prompt('rename it');
+    r.step('t1', 0);
+    r.ctl.onPrompt({ text: long, model: OPUS, midTurn: true, wait: true, origin: { kind: 'peer' } });
+    expect(r.step('t2', 0).plan).toMatchObject({ level: 'high', reason: 'planning turn' });
+    r.ctl.onPrompt({ text: long, model: OPUS, midTurn: true, wait: false, origin: { kind: 'task-notification' } });
+    expect(r.step('t3', 0).plan).toMatchObject({ level: 'high', reason: 'planning turn' });
+    r.ctl.onPrompt({ text: long, model: OPUS, midTurn: true, wait: false, origin: { kind: 'composer' } });
+    expect(r.step('t4', 0).plan).toMatchObject({ level: 'xhigh', reason: 'planning: long prompt (2000 chars)' });
+    r.ctl.onPrompt({ text: long, model: OPUS, midTurn: true, wait: false });
+    expect(r.step('t5', 0).plan).toMatchObject({ level: 'xhigh' });
+  });
+
   it('keeps the text of a prompt delivered into the running turn for a next turn no prompt announced, with no reminder', () => {
     const r = rig({ planUpshiftPatterns: ['think', 'design'] });
     r.prompt('rename it');

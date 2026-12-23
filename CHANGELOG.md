@@ -2,6 +2,18 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The state file keeper is a `/bin/bash` process that waits without starting any process, in place of a `sleep` every two seconds per chat. It needs `/bin/bash`; `/doctor` reports a machine without one.
+- Development needs Node 22.12 or newer: vitest 5 and TypeScript 7.
+
+### Fixed
+
+- The `xhigh` upshift of a long prompt or a `planUpshiftPatterns` match applies only to a prompt you send (typed, through Remote Control or as a Slack ping); a message delivered by a sub-agent, a task notification or other automation plans at `planLevel`. Hints are unchanged.
+- The doctor's `decision-logs` and `state-files` lines warn only on files the last retention sweep should have removed, no longer on one that passed 14 days between two session starts.
+
 ## [3.8.0] — 2026-12-22
 
 ### Added

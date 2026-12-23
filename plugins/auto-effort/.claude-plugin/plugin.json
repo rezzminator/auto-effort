@@ -41,14 +41,14 @@
     "planUpshiftPatterns": {
       "type": "string",
       "title": "planUpshiftPatterns: prompts that start a turn at xhigh (regular expressions)",
-      "description": "One regular expression per entry, matched case-insensitively against the prompt. A prompt that matches any entry starts its turn at xhigh instead of planLevel.",
+      "description": "One regular expression per entry, matched case-insensitively against the prompt. A prompt that matches any entry starts its turn at xhigh instead of planLevel. Only a prompt you send counts, not one that automation delivered.",
       "default": [],
       "multiple": true
     },
     "planUpshiftChars": {
       "type": "number",
       "title": "planUpshiftChars: prompt length that starts a turn at xhigh",
-      "description": "A prompt longer than this many characters starts its turn at xhigh instead of planLevel; 0 turns the length upshift off.",
+      "description": "A prompt longer than this many characters starts its turn at xhigh instead of planLevel; 0 turns the length upshift off. Only a prompt you send counts, not one that automation delivered.",
       "default": 0,
       "min": 0
     },

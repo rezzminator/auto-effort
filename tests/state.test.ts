@@ -1,5 +1,9 @@
-import { spawn } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { until } from './wait.ts';
 import { KEEPER_ARGV, KEEPER_MARK, stateOf, stateText, type StateInput } from '../plugins/auto-effort/src/state.ts';
 
 const base: StateInput = { enabled: true, steered: true, pin: null, override: null, turn: { level: 'medium', reason: 'a lookup over logs' } };
@@ -53,20 +57,52 @@ const alive = (pid: number): boolean => {
   }
 };
 
-// The keeper: its first output is its own pid, its argv ends in the mark a reader checks, and it exits once the
-// process that started it is gone.
+// The keeper: its first output is its own pid, its argv ends in the mark a reader checks, it waits with no child
+// process, and it exits once the process that started it is gone.
 describe('KEEPER_ARGV', () => {
-  it('prints its own pid, carries the mark, and exits within seconds of its parent', async () => {
+  const dirs: string[] = [];
+  const children: ChildProcess[] = [];
+  afterEach(() => {
+    for (const child of children.splice(0)) child.kill('SIGKILL');
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A PATH whose `names` log each call to `calls`, then run `then`, or the real command. */
+  const shims = (names: string[], then?: (name: string) => string) => {
+    const bin = mkdtempSync(join(tmpdir(), 'auto-effort-keeper-'));
+    dirs.push(bin);
+    const calls = join(bin, 'calls');
+    writeFileSync(calls, '');
+    for (const name of names) writeFileSync(join(bin, name), `#!/bin/sh\necho ${name} >> '${calls}'\n${then?.(name) ?? `PATH=/usr/bin:/bin; exec ${name} "$@"`}\n`, { mode: 0o755 });
+    return { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, called: () => readFileSync(calls, 'utf8').split('\n').filter(Boolean) };
+  };
+  const firstOutput = (child: ChildProcess) => new Promise<string>((resolve) => child.stdout!.once('data', (chunk: Buffer) => resolve(chunk.toString())));
+
+  it('prints its own pid, carries the mark, starts no process to wait, and exits once its parent is gone', async () => {
     expect(KEEPER_ARGV.at(-1)).toBe(KEEPER_MARK);
     expect(KEEPER_MARK).toBe('auto-effort-keeper');
-    // A parent that starts the keeper and exits half a second later.
-    const parent = spawn('/bin/sh', ['-c', '"$@" & sleep 0.5', 'parent', ...KEEPER_ARGV], { stdio: ['ignore', 'pipe', 'inherit'] });
-    const first = await new Promise<string>((resolve) => parent.stdout.once('data', (chunk: Buffer) => resolve(chunk.toString())));
-    const pid = Number(first.trim());
+    const path = shims(['mktemp', 'mkfifo', 'rm', 'sleep']);
+    // A parent that starts the keeper and lives until its stdin closes; the pipe closes once both are gone.
+    const parent = spawn('/bin/sh', ['-c', '"$@" & read -r _', 'parent', ...KEEPER_ARGV], { stdio: ['pipe', 'pipe', 'inherit'], env: path.env });
+    children.push(parent);
+    const closed = new Promise((resolve) => parent.once('close', resolve));
+    const pid = Number((await firstOutput(parent)).trim());
     expect(Number.isInteger(pid) && pid > 0 && pid !== parent.pid).toBe(true);
     expect(alive(pid)).toBe(true);
-    const gone = Date.now() + 5000;
-    while (alive(pid) && Date.now() < gone) await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(alive(pid)).toBe(false);
-  }, 10000);
+    await until(() => expect(path.called().some((name) => name === 'rm' || name === 'sleep')).toBe(true));
+    expect(path.called()).toEqual(['mktemp', 'mkfifo', 'rm']);
+    parent.stdin!.end();
+    await closed;
+    await until(() => expect(alive(pid)).toBe(false));
+    expect(path.called()).toEqual(['mktemp', 'mkfifo', 'rm']);
+  });
+
+  it('ends, its parent alive, when the FIFO cannot be made', async () => {
+    const path = shims(['mkfifo'], () => 'exit 1');
+    const keeper = spawn(KEEPER_ARGV[0]!, KEEPER_ARGV.slice(1), { stdio: ['ignore', 'pipe', 'inherit'], env: path.env });
+    children.push(keeper);
+    keeper.stdout!.resume();
+    expect(await new Promise((resolve) => keeper.once('close', resolve))).toBe(1);
+    expect(path.called()).toEqual(['mkfifo']);
+  });
 });

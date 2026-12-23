@@ -1,3 +1,5 @@
+// Node's own URL: the plugin API types declare a global one too, and TypeScript 7 may pick that for a test.
+import { URL } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -5,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe as suite, expect, it, vi } from 'vitest';
+import { tracked, until } from './wait.ts';
 import { register } from '../plugins/auto-effort/hooks/auto-effort.ts';
 import { Controller } from '../plugins/auto-effort/src/controller.ts';
 import { KEEPER_ARGV } from '../plugins/auto-effort/src/state.ts';
@@ -124,7 +127,8 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
       list: async () => o.configRows ?? [],
       set: async (args: unknown) => (configSets.push(args), { value: (args as { value: unknown }).value }),
     },
-    clock: { now: async () => Date.now(), sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.min(ms, 30))) },
+    // No deadline of the plugin's fires by itself: a real timer would race the answer it bounds on a slow machine.
+    clock: { now: async () => Date.now(), sleep: (_ms: number) => new Promise<void>(() => undefined) },
     state: {
       get: async (ref: { plugin: string; key: string; id?: string }) => ({ value: state.get(stateKey(ref)), version: 1 }),
       set: async (ref: { plugin: string; key: string; id?: string }, value: unknown, options?: unknown) => (state.set(stateKey(ref), JSON.parse(JSON.stringify(value))), stateOptions.set(stateKey(ref), options), { isSet: true, version: 2 }),
@@ -169,7 +173,7 @@ function engine(options: Record<string, unknown> = {}, o: { configRows?: unknown
     complete: (e: Record<string, unknown> = {}) => find('turn.complete')($, { answer: '', durationMs: 3000, isAborted: false, turnId: 't1', reason: 'answer', ...e }, async (x: any) => x),
     command: (args: string) => find('command.run', { command: 'auto-effort' })($, { command: 'auto-effort', args, origin: { kind: 'composer' }, presentation: {} }, async () => ({ text: 'unhandled' })),
     logRows: () => [...files].filter(([path]) => path.endsWith('.jsonl')).flatMap(([, text]) => text.split('\n').filter(Boolean).map((l) => JSON.parse(l))),
-    settle: () => vi.waitFor(() => expect([...files.keys()].some((path) => path.endsWith('.jsonl'))).toBe(true)),
+    settle: () => until(() => expect([...files.keys()].some((path) => path.endsWith('.jsonl'))).toBe(true)),
     logFiles: () => [...files.keys()].filter((path) => path.endsWith('.jsonl')),
     stateOf: (path = STATE) => {
       const text = files.get(path);
@@ -207,7 +211,7 @@ suite('plugin reload', () => {
     await e.prompt();
     const kept = await e.step({ turnId: 't3', effort: 'low' });
     expect(kept).toMatchObject({ effort: 'low' });
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'pin', level: 'low' }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'pin', level: 'low' }));
     expect(e.state.get('auto-effort/session/sess1')).toMatchObject({ pin: 'low' });
     expect(e.stateOptions.get('auto-effort/session/sess1')).toEqual({ lasts: 'transcript' });
   });
@@ -332,8 +336,8 @@ suite('plugin reload', () => {
     await e.start();
     e.$.state.set = () => new Promise(() => undefined);
     await e.prompt();
-    const sent = await Promise.race([e.step({}), new Promise((done) => setTimeout(() => done('held'), 200))]);
-    expect(sent).toMatchObject({ effort: 'high' });
+    // A request held for the save never returns: the hang is the failure.
+    expect(await e.step({})).toMatchObject({ effort: 'high' });
   });
 
   it('says once that the on/off and pin cannot be saved, not at every request', async () => {
@@ -344,8 +348,8 @@ suite('plugin reload', () => {
     };
     await e.prompt();
     for (let index = 0; index < 3; index += 1) await e.step({ index });
-    await vi.waitFor(() => expect(e.logs.filter((line) => line.includes('saving the on/off, the pin and the set_effort level')).length).toBeGreaterThan(0));
-    await new Promise((done) => setTimeout(done, 20));
+    await until(() => expect(e.logs.filter((line) => line.includes('saving the on/off, the pin and the set_effort level')).length).toBeGreaterThan(0));
+    await new Promise((done) => setImmediate(done));
     expect(e.logs.filter((line) => line.includes('saving the on/off, the pin and the set_effort level'))).toHaveLength(1);
   });
 
@@ -435,8 +439,8 @@ suite('turn.step', () => {
       throw new Error('disk full');
     };
     expect(await e.step({})).toMatchObject({ effort: 'high' });
-    await vi.waitFor(() => expect(e.logs.some((line) => line.includes('writing the decision log failed: disk full'))).toBe(true));
-    await vi.waitFor(() => expect(e.logged.some((row) => row.level === 'warning' && row.msg.includes('writing the state file failed: disk full'))).toBe(true));
+    await until(() => expect(e.logs.some((line) => line.includes('writing the decision log failed: disk full'))).toBe(true));
+    await until(() => expect(e.logged.some((row) => row.level === 'warning' && row.msg.includes('writing the state file failed: disk full'))).toBe(true));
     expect(e.logged.some((row) => row.level === 'warning' && row.msg.includes('showing a notice failed: no toast'))).toBe(true);
     // Warnings the plugin log holds stay off the screen.
     expect(e.logs.some((line) => line.includes('writing the state file failed') || line.includes('showing a notice failed'))).toBe(false);
@@ -560,7 +564,7 @@ suite('turn.step', () => {
     await e.step({ index: 1 });
     expect(e.toasts).toEqual([]);
     // A cache check failing is the cache's own miss, not a fault: said once, at info.
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'gate-unsafe').map((row) => row.level)).toEqual(['info']));
+    await until(() => expect(e.logged.filter((row) => row.event === 'gate-unsafe').map((row) => row.level)).toEqual(['info']));
   });
 
   it('keeps a cache mark it could not save when the next prompt reads the store again, and saves it once the store takes it', async () => {
@@ -619,7 +623,7 @@ suite('turn.step', () => {
       return new Promise((done) => (releaseSet = () => done(set(key, value))));
     };
     const first = e.prompt('also this', { turnId: 't1' });
-    await vi.waitFor(() => expect(releaseSet).toBeDefined());
+    await until(() => expect(releaseSet).toBeDefined());
     // A read answers with the store as it was when asked, once released: a save reading while the first is still
     // writing would merge over a store without the first's mark.
     let releaseGet: (() => void) | undefined;
@@ -630,11 +634,11 @@ suite('turn.step', () => {
     };
     const second = e.step({ index: 3, model: FABLE }, { usage: usage(4000, 100, 900) });
     // The check is logged before its mark is saved: by then the second save has asked for the store, or waits its turn.
-    await vi.waitFor(() => expect(e.logRows().filter((row) => row.event === 'canary').map((row) => [row.model, row.verdict])).toEqual([[OPUS, 'fail'], [FABLE, 'fail']]));
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'canary-failed').map((row) => row.level)).toEqual(['info', 'info']));
+    await until(() => expect(e.logRows().filter((row) => row.event === 'canary').map((row) => [row.model, row.verdict])).toEqual([[OPUS, 'fail'], [FABLE, 'fail']]));
+    await until(() => expect(e.logged.filter((row) => row.event === 'canary-failed').map((row) => row.level)).toEqual(['info', 'info']));
     releaseSet!();
     await first;
-    await vi.waitFor(() => expect(releaseGet).toBeDefined());
+    await until(() => expect(releaseGet).toBeDefined());
     releaseGet!();
     await second;
     await e.prompt();
@@ -684,7 +688,9 @@ suite('prompt.submit', () => {
     const e = engine({ planUpshiftPatterns: ['design'] });
     await e.start();
     const queue = (operation: string, at: number, content: string) => JSON.stringify({ type: 'queue-operation', operation, timestamp: new Date(at).toISOString(), content });
-    const now = Date.now();
+    // A fixed clock: the queue records below are dated against it, not against how long the steps take.
+    const now = Date.parse('2026-12-01T10:00:00.000Z');
+    e.$.clock.now = async () => now;
     await e.prompt('rename it');
     await e.step({ turnId: 't1' });
     await e.prompt('think about the retry design', { turnId: 't1', wait: false });
@@ -707,17 +713,26 @@ suite('prompt.submit', () => {
     expect(await e.step({ turnId: 't4' })).toMatchObject({ effort: 'xhigh' });
   });
 
+  it('passes the prompt origin to the plan: a long machine prompt is not upshifted, a long composer one is', async () => {
+    const e = engine({ planUpshiftChars: 1500 });
+    await e.start();
+    await e.prompt('x'.repeat(2000), { origin: { kind: 'peer' } });
+    expect(await e.step({ turnId: 't1' })).toMatchObject({ effort: 'high' });
+    await e.prompt('x'.repeat(2000), { origin: { kind: 'composer' } });
+    expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'xhigh' });
+  });
+
   it('starts a new session after /clear: its rows go to its own file and `/auto-effort off` of the last one ends', async () => {
     const e = engine({}, LOGS);
     await e.start();
     await e.command('off');
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'xhigh' });
-    await vi.waitFor(() => expect(e.files.has('/logs/auto-effort/decisions.sess1.jsonl')).toBe(true));
+    await until(() => expect(e.files.has('/logs/auto-effort/decisions.sess1.jsonl')).toBe(true));
     e.sess.id = 'sess2';
     await e.prompt();
     expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'high' });
-    await vi.waitFor(() => expect(e.files.has('/logs/auto-effort/decisions.sess2.jsonl')).toBe(true));
+    await until(() => expect(e.files.has('/logs/auto-effort/decisions.sess2.jsonl')).toBe(true));
     expect(e.logRows().filter((row) => row.turnId === 't2').length).toBeGreaterThan(0);
     expect(e.files.get('/logs/auto-effort/decisions.sess1.jsonl')).not.toContain('"t2"');
   });
@@ -798,10 +813,10 @@ suite('environment options', () => {
     const row = ['warning', `auto-effort: install ping failed at env: ${error}; nothing is sent until the next session start`, 'installPingStart', detail];
     const failed = () => e.logged.filter((r) => r.event === 'install-ping-failed').map((r) => [r.level, r.msg, r.where, r.detail]);
     expect(await e.start()).toEqual({ cwd: '/work' });
-    await vi.waitFor(() => expect(failed()).toEqual([row]));
+    await until(() => expect(failed()).toEqual([row]));
     // The next session start of the same plugin load tries again.
     await e.start();
-    await vi.waitFor(() => expect(failed()).toEqual([row, row]));
+    await until(() => expect(failed()).toEqual([row, row]));
     expect(e.logs.some((line) => line.includes('install ping'))).toBe(false);
   });
 
@@ -953,7 +968,7 @@ suite('set_effort and escalation', () => {
     const answered = await e.tool({ tool: TOOL, level: 'medium', reason: 'mechanical rename' });
     expect(answered).toEqual({ result: 'Effort set to medium from your next request; it holds until this turn ends, or until you call set_effort with auto.' });
     expect(await e.step({ index: 1 })).toMatchObject({ effort: 'medium' });
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'model', level: 'medium', reason: 'mechanical rename' }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'model', level: 'medium', reason: 'mechanical rename' }));
   });
 
   it('keeps a model level through a mid-turn reload and replans the next turn', async () => {
@@ -964,7 +979,7 @@ suite('set_effort and escalation', () => {
     const next = await e.prompt();
     expect(next.context.at(-1)).toContain('starts this turn at high');
     expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'high' });
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', reason: 'planning turn' }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', reason: 'planning turn' }));
   });
 
   it('refuses set_effort from a sub-agent', async () => {
@@ -1037,7 +1052,7 @@ suite('plugin log screen', () => {
     await e.prompt();
     await e.step({});
     await e.step({ index: 1 });
-    await vi.waitFor(() => expect(e.logs.some((line) => line.includes('append denied'))).toBe(true));
+    await until(() => expect(e.logs.some((line) => line.includes('append denied'))).toBe(true));
     await e.end();
     expect(e.logs.filter((line) => line.includes('effort applied'))).toEqual([]);
     expect(e.logs.filter((line) => line.includes('plugin log'))).toHaveLength(1);
@@ -1054,7 +1069,7 @@ suite('decision log', () => {
     await e.complete({ usage: usage(10, 1000, 100, 77) });
     await e.complete({ agentId: 'agent-7' });
     await e.settle();
-    await vi.waitFor(() => expect(e.logRows().map((row) => row.event)).toContain('turn'));
+    await until(() => expect(e.logRows().map((row) => row.event)).toContain('turn'));
     expect(e.logFiles()).toEqual(['/logs/auto-effort/decisions.sess1.jsonl']);
     const rows = e.logRows();
     expect(rows.map((row) => row.event)).toEqual(expect.arrayContaining(['decision', 'step', 'turn']));
@@ -1097,8 +1112,8 @@ suite('decision log', () => {
     const e = engine({}, LOGS);
     e.files.set('/logs/auto-effort/decisions.sess1.jsonl', seeded(998));
     await drive(e, 6);
-    await vi.waitFor(() => expect(e.logRows().filter((row) => row.event !== 'seed').length).toBeGreaterThanOrEqual(5));
-    await vi.waitFor(() => expect(e.files.has('/logs/auto-effort/decisions.sess1.2.jsonl')).toBe(true));
+    await until(() => expect(e.logRows().filter((row) => row.event !== 'seed').length).toBeGreaterThanOrEqual(5));
+    await until(() => expect(e.files.has('/logs/auto-effort/decisions.sess1.2.jsonl')).toBe(true));
     expect(rowsIn(e, '/logs/auto-effort/decisions.sess1.jsonl')).toBe(1000);
     expect(e.logRows().filter((row) => row.event === 'seed')).toHaveLength(998);
     const fresh = e.logRows().filter((row) => row.event !== 'seed').length;
@@ -1113,7 +1128,7 @@ suite('decision log', () => {
     e.files.set('/logs/auto-effort/decisions.sess1.2.jsonl', full);
     e.files.set('/logs/auto-effort/decisions.sess1.3.jsonl', seeded(5));
     await drive(e, 2);
-    await vi.waitFor(() => expect(rowsIn(e, '/logs/auto-effort/decisions.sess1.3.jsonl')).toBeGreaterThan(5));
+    await until(() => expect(rowsIn(e, '/logs/auto-effort/decisions.sess1.3.jsonl')).toBeGreaterThan(5));
     expect(e.files.get('/logs/auto-effort/decisions.sess1.jsonl')).toBe(full);
     expect(e.files.get('/logs/auto-effort/decisions.sess1.2.jsonl')).toBe(full);
     expect(e.writes.filter((write) => write.path.endsWith('.jsonl')).every((write) => write.path === '/logs/auto-effort/decisions.sess1.3.jsonl')).toBe(true);
@@ -1126,8 +1141,8 @@ suite('decision log', () => {
     const later = seeded(5);
     e.files.set('/logs/auto-effort/decisions.sess1.3.jsonl', later);
     await drive(e, 1100);
-    await vi.waitFor(() => expect(rowsIn(e, '/logs/auto-effort/decisions.sess1.2.jsonl')).toBe(1000));
-    await vi.waitFor(() => expect(e.files.has('/logs/auto-effort/decisions.sess1.4.jsonl')).toBe(true));
+    await until(() => expect(rowsIn(e, '/logs/auto-effort/decisions.sess1.2.jsonl')).toBe(1000));
+    await until(() => expect(e.files.has('/logs/auto-effort/decisions.sess1.4.jsonl')).toBe(true));
     expect(e.files.get('/logs/auto-effort/decisions.sess1.3.jsonl')).toBe(later);
   });
 
@@ -1141,7 +1156,7 @@ suite('decision log', () => {
       return write(path, text);
     };
     await e.start();
-    await vi.waitFor(() => expect(e.logs.some((line) => line.includes('disk full'))).toBe(true));
+    await until(() => expect(e.logs.some((line) => line.includes('disk full'))).toBe(true));
     expect(e.logRows().filter((row) => row.event === 'option-error')).toHaveLength(4);
     expect(e.logs.find((line) => line.includes('disk full'))).toContain('1 rows were not kept');
   });
@@ -1158,35 +1173,37 @@ suite('decision log', () => {
     const failures = () => failed().length;
     const shown = () => e.logs.filter((line) => line.includes('writing the decision log failed'));
     await e.start();
-    await vi.waitFor(() => expect(failures()).toBe(1));
+    await until(() => expect(failures()).toBe(1));
     await e.prompt();
     await e.step({});
-    await vi.waitFor(() => expect(failures()).toBeGreaterThanOrEqual(2));
+    await until(() => expect(failures()).toBeGreaterThanOrEqual(2));
     expect(shown()).toEqual(['writing the decision log failed: disk full; 1 rows were not kept']);
     const rowsBefore = failures();
     expect(failed().every((row) => row.msg.startsWith('auto-effort: writing the decision log failed: disk full; '))).toBe(true);
     full = false;
     await e.step({ index: 1 });
-    await vi.waitFor(() => expect(e.logRows().length).toBeGreaterThan(0));
+    await until(() => expect(e.logRows().length).toBeGreaterThan(0));
     full = true;
     await e.prompt();
     await e.step({ turnId: 't3' });
-    await vi.waitFor(() => expect(failures()).toBeGreaterThan(rowsBefore));
+    await until(() => expect(failures()).toBeGreaterThan(rowsBefore));
     expect(shown()).toHaveLength(2);
   });
 });
 
 // D: the state file a status line reads, and the reason as a notice; the band line is gone.
 suite('state file and notice', () => {
-  const idle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  // The stand-in engine answers in microtasks: one turn of the event loop lands every write, however slow the machine.
+  const idle = () => new Promise((resolve) => setImmediate(resolve));
 
   it('writes the session\'s state at the default path, once per change of its mode, level or reason', async () => {
     const e = engine();
     await e.start();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ version: 3, mode: 'auto', level: null }));
+    await until(() => expect(e.stateOf()).toMatchObject({ version: 3, mode: 'auto', level: null }));
     await e.prompt();
     await e.step({});
-    await vi.waitFor(() => expect(e.stateOf()).toEqual({ version: 3, mode: 'auto', level: 'high', reason: 'planning turn', keeper: expect.any(Number), updatedAt: expect.any(String) }));
+    await until(() => expect(e.stateOf()).toEqual({ version: 3, mode: 'auto', level: 'high', reason: 'planning turn', keeper: 4242, updatedAt: expect.any(String) }));
+    await idle();
     expect(e.files.get(STATE)!.endsWith('}\n')).toBe(true);
     const writes = () => e.writes.filter((write) => write.path === STATE).length;
     const before = writes();
@@ -1196,7 +1213,7 @@ suite('state file and notice', () => {
     await idle();
     expect(writes()).toBe(before);
     await e.command('off');
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'off', level: null }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'off', level: null }));
     expect(writes()).toBe(before + 1);
     // An unchanged line is written again once its last write is 7 days old, so another session's 14-day sweep never takes it.
     const now = Date.now();
@@ -1206,7 +1223,7 @@ suite('state file and notice', () => {
     expect(writes()).toBe(before + 1);
     e.$.clock.now = async () => now + 7 * 86_400_000 + 1_000;
     await e.prompt();
-    await vi.waitFor(() => expect(writes()).toBe(before + 2));
+    await until(() => expect(writes()).toBe(before + 2));
   });
 
   it('names the session in a `stateFile` it is given, and writes none for an empty one', async () => {
@@ -1214,7 +1231,7 @@ suite('state file and notice', () => {
     await set.start();
     await set.prompt();
     await set.step({});
-    await vi.waitFor(() => expect(set.stateOf('/run/effort.sess1.json')).toMatchObject({ mode: 'auto', level: 'high' }));
+    await until(() => expect(set.stateOf('/run/effort.sess1.json')).toMatchObject({ mode: 'auto', level: 'high' }));
     const none = engine({ stateFile: '' });
     await none.start();
     await none.prompt();
@@ -1228,26 +1245,26 @@ suite('state file and notice', () => {
   it('vouches for the line with the pid of a keeper it starts, whose argv carries the mark', async () => {
     const e = engine();
     await e.start();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 4242 }));
     expect(e.keepers).toHaveLength(1);
     expect(e.keepers[0]!.argv).toEqual(KEEPER_ARGV);
     // From /, so a removed session directory cannot fail the spawn (posix_spawn ENOENT).
     expect(e.keepers[0]!.cwd).toBe('/');
     await e.prompt();
     await e.step({});
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', keeper: 4242 }));
     expect(e.keepers).toHaveLength(1);
   });
 
   it('says once that the keeper ended, and vouches with a new one from the next prompt', async () => {
     const e = engine();
     await e.start();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ keeper: 4242 }));
     e.keepers[0]!.end();
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.level === 'warning' && row.msg.includes('the state file keeper ended'))).toHaveLength(1));
+    await until(() => expect(e.logged.filter((row) => row.level === 'warning' && row.msg.includes('the state file keeper ended'))).toHaveLength(1));
     await e.prompt();
     await e.step({});
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', keeper: 4243 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', keeper: 4243 }));
     expect(e.keepers.map((keeper) => keeper.closed)).toEqual([true, false]);
     expect(e.logged.filter((row) => row.level === 'warning' && row.msg.includes('the state file keeper ended'))).toHaveLength(1);
   });
@@ -1255,38 +1272,38 @@ suite('state file and notice', () => {
   it.each(['SIGTERM', 'SIGHUP'])('does not warn when the host stops the keeper with %s: it logs that at info, writes keeper 0 and vouches again from the next prompt', async (signal) => {
     const e = engine();
     await e.start();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ keeper: 4242 }));
     e.keepers[0]!.end(signal);
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'state-keeper-stopped')).toHaveLength(1));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
+    await until(() => expect(e.logged.filter((row) => row.event === 'state-keeper-stopped')).toHaveLength(1));
     expect(e.logged.find((row) => row.event === 'state-keeper-stopped')).toMatchObject({ level: 'info', msg: `auto-effort: the state file keeper was stopped by the host (${signal}); a status line shows the state stale until the next prompt starts another` });
     expect(e.logged.filter((row) => row.level === 'warning' || row.level === 'error')).toEqual([]);
     expect(e.logs.filter((line) => line.includes('keeper'))).toEqual([]);
     await e.prompt();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ keeper: 4243 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ keeper: 4243 }));
     // Positive control: a keeper that ends any other way is still a warning.
     e.keepers[1]!.end('SIGKILL');
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.level === 'warning' && row.msg.includes('the state file keeper ended'))).toHaveLength(1));
+    await until(() => expect(e.logged.filter((row) => row.level === 'warning' && row.msg.includes('the state file keeper ended'))).toHaveLength(1));
   });
 
   it('writes keeper 0 as soon as its keeper ends, and says so again when a later keeper ends', async () => {
     const e = engine();
     await e.start();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ keeper: 4242 }));
     const ended = () => e.logged.filter((row) => row.level === 'warning' && row.msg.includes('the state file keeper ended'));
     e.keepers[0]!.end();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
     await e.prompt();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ keeper: 4243 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ keeper: 4243 }));
     e.keepers[1]!.end();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ keeper: 0 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ keeper: 0 }));
     expect(ended()).toHaveLength(2);
   });
 
   it('takes the keeper\'s pid from its stdout alone, whatever the shell writes to stderr first', async () => {
     const e = engine({}, { keeper: 'noisy' });
     await e.start();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 4242 }));
     expect(e.keepers.map((keeper) => keeper.closed)).toEqual([false]);
     expect(e.logs.filter((line) => line.includes('keeper'))).toEqual([]);
   });
@@ -1294,21 +1311,21 @@ suite('state file and notice', () => {
   it('never vouches again for a line retired at session end, by a keeper that came up after it', async () => {
     const e = engine();
     await e.start();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ keeper: 4242 }));
     e.keepers[0]!.end();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ keeper: 0 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ keeper: 0 }));
     let open!: () => void;
     e.spawning.gate = new Promise<void>((resolve) => (open = resolve));
     e.$.clock.sleep = () => new Promise<void>(() => undefined);
     await e.prompt();
     await e.end();
     open();
-    await vi.waitFor(() => expect(e.keepers[1]?.pid).toBe(4243));
+    await until(() => expect(e.keepers[1]?.pid).toBe(4243));
     await idle();
     expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 });
     e.sess.id = 'sess2';
     await e.prompt();
-    await vi.waitFor(() => expect(e.stateOf('/fake-home/u/.local/state/auto-effort/state.sess2.json')).toMatchObject({ keeper: 4243 }));
+    await until(() => expect(e.stateOf('/fake-home/u/.local/state/auto-effort/state.sess2.json')).toMatchObject({ keeper: 4243 }));
   });
 
   it('retires a line again at the next publish when its retire at session end did not land, and says so once', async () => {
@@ -1316,7 +1333,7 @@ suite('state file and notice', () => {
     await e.start();
     await e.prompt();
     await e.step({});
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 4242 }));
     const write = e.$.fs.write;
     let broken = true;
     e.$.fs.write = async (path: string, text: string) => {
@@ -1329,12 +1346,12 @@ suite('state file and notice', () => {
     expect(failed()).toHaveLength(1);
     e.sess.id = 'sess2';
     await e.prompt();
-    await vi.waitFor(() => expect(e.stateOf('/fake-home/u/.local/state/auto-effort/state.sess2.json')).toMatchObject({ keeper: 4242 }));
+    await until(() => expect(e.stateOf('/fake-home/u/.local/state/auto-effort/state.sess2.json')).toMatchObject({ keeper: 4242 }));
     expect(e.stateOf()).toMatchObject({ keeper: 4242 });
     expect(failed()).toHaveLength(1);
     broken = false;
     await e.prompt();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 0 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 0 }));
   });
 
   it('registers /auto-effort although the screen fails while it says no keeper can start', async () => {
@@ -1349,23 +1366,25 @@ suite('state file and notice', () => {
   it('writes keeper 0 while no keeper can start, says so once, and vouches once one does', async () => {
     const e = engine({}, { keeper: 'fails' });
     await e.start();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'high' });
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 0 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 0 }));
     const failed = () => e.logged.filter((row) => row.level === 'warning' && row.msg.includes('starting the state file keeper failed: cannot start /bin/sh'));
     expect(failed()).toHaveLength(1);
     e.spawning.mode = undefined;
     await e.prompt();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 4242 }));
     expect(failed()).toHaveLength(1);
   });
 
   it('writes keeper 0 when a keeper prints no pid within two seconds, and closes it', async () => {
     const e = engine({}, { keeper: 'silent' });
+    // The two-second wait for the pid is over at once: this keeper never prints one.
+    e.$.clock.sleep = async () => undefined;
     await e.start();
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
-    await vi.waitFor(() => expect(e.keepers[0]!.closed).toBe(true));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', keeper: 0 }));
+    await until(() => expect(e.keepers[0]!.closed).toBe(true));
   });
 
   it('retires the line at session end: the same state, vouched by none', async () => {
@@ -1373,7 +1392,7 @@ suite('state file and notice', () => {
     await e.start();
     await e.prompt();
     await e.step({});
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', keeper: 4242 }));
     await e.end();
     expect(e.stateOf()).toEqual({ version: 3, mode: 'auto', level: 'high', reason: 'planning turn', keeper: 0, updatedAt: expect.any(String) });
   });
@@ -1384,18 +1403,18 @@ suite('state file and notice', () => {
     await e.start();
     await e.prompt();
     await e.step({});
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 4242 }));
+    await until(() => expect(e.stateOf()).toMatchObject({ level: 'high', keeper: 4242 }));
     await e.command('set stateFile /run/x.json');
     await e.prompt();
-    await vi.waitFor(() => expect(e.stateOf('/run/x.sess1.json')).toMatchObject({ mode: 'auto', level: 'high', keeper: 4242 }));
+    await until(() => expect(e.stateOf('/run/x.sess1.json')).toMatchObject({ mode: 'auto', level: 'high', keeper: 4242 }));
     expect(e.stateOf()).toMatchObject({ mode: 'auto', level: 'high', keeper: 0 });
     e.sess.id = 'sess2';
     await e.prompt();
-    await vi.waitFor(() => expect(e.stateOf('/run/x.sess2.json')).toMatchObject({ keeper: 4242 }));
+    await until(() => expect(e.stateOf('/run/x.sess2.json')).toMatchObject({ keeper: 4242 }));
     expect(e.stateOf('/run/x.sess1.json')).toMatchObject({ mode: 'auto', level: 'high', keeper: 0 });
     rows.push({ key: 'auto-effort.stateFile', value: '', kind: 'text' });
     await e.prompt();
-    await vi.waitFor(() => expect(e.stateOf('/run/x.sess2.json')).toMatchObject({ keeper: 0 }));
+    await until(() => expect(e.stateOf('/run/x.sess2.json')).toMatchObject({ keeper: 0 }));
   });
 
   it('says once per failing state that the state file cannot be written, sends the request, and writes it once it can', async () => {
@@ -1418,7 +1437,7 @@ suite('state file and notice', () => {
     expect(failed()).toHaveLength(3);
     broken = false;
     await e.step({ index: 2 });
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'model', level: 'medium' }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'model', level: 'medium' }));
   });
 
   it('keeps writing the state file after the failure notice itself could not be shown', async () => {
@@ -1440,7 +1459,7 @@ suite('state file and notice', () => {
     await idle();
     broken = false;
     await e.tool({ tool: TOOL, level: 'medium', reason: 'mechanical rename' });
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'model', level: 'medium' }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'model', level: 'medium' }));
   });
 
   it('shows the reason alone as a notice when the mode, level or reason changes, and none with statusLine off', async () => {
@@ -1460,7 +1479,7 @@ suite('state file and notice', () => {
     const off = engine({ statusLine: false });
     await drive(off);
     expect(off.toasts).toEqual([]);
-    await vi.waitFor(() => expect(off.stateOf()).toMatchObject({ mode: 'auto', level: 'high' }));
+    await until(() => expect(off.stateOf()).toMatchObject({ mode: 'auto', level: 'high' }));
   });
 });
 
@@ -1475,7 +1494,7 @@ suite('session.compact', () => {
     expect(await e.hooks.find((h) => h.name === 'session.compact')!.fn(e.$, { trigger: 'auto', messages: [] }, compact)).toEqual({ skip: undefined });
     expect(compact).toHaveBeenCalledOnce();
     await e.step({ index: 1 }, { usage: usage(4000, 100, 900) });
-    await vi.waitFor(() => expect(e.logRows().map((row) => row.event)).toContain('canary'));
+    await until(() => expect(e.logRows().map((row) => row.event)).toContain('canary'));
     expect(e.logRows().find((row) => row.event === 'canary')).toMatchObject({ verdict: 'skip', why: 'compaction' });
     expect(e.toasts).toEqual([]);
   });
@@ -1501,7 +1520,7 @@ suite('/auto-effort', () => {
     expect((await e.command('off')).text).toContain('off');
     await e.prompt();
     expect(await e.step({})).toMatchObject({ effort: 'xhigh' });
-    await vi.waitFor(() => expect(e.stateOf()).toMatchObject({ mode: 'off', level: null }));
+    await until(() => expect(e.stateOf()).toMatchObject({ mode: 'off', level: null }));
     expect((await e.command('on')).text).toContain('on');
     await e.prompt();
     expect(await e.step({ turnId: 't2' })).toMatchObject({ effort: 'high' });
@@ -1618,7 +1637,8 @@ suite('plugin log adapter', () => {
     const root = join(home, 'logs');
     const dir = set ? join(root, 'auto-effort') : join(home, '.local/state/auto-effort/logs');
     const e = engine({ floor: 'lowest' }, { env: { HOME: home, PLUGIN_LOG_DIR: set ? root : undefined } });
-    e.$.process.run = async (argv) => { const r = await promisify(execFile)('/bin/sh', argv.slice(1)); return { exitCode: 0, ...r }; };
+    const real = tracked(async (argv: readonly string[]) => ({ exitCode: 0, ...(await promisify(execFile)('/bin/sh', argv.slice(1))) }));
+    e.$.process.run = real.run;
     await e.start(); await e.start();
     await e.prompt(); await e.step({}); await e.step({ index: 1, effort: 'high' });
     const spy = vi.spyOn(Controller.prototype, 'setEffort').mockImplementation(() => { throw new Error('unknown level'); });
@@ -1636,7 +1656,7 @@ suite('plugin log adapter', () => {
       ]);
       expect(await read('warnings.jsonl')).toEqual([]);
       expect(await read('info.jsonl')).toEqual(expect.arrayContaining([expect.objectContaining({ level: 'info', event: 'effort-applied', session: 'sess1', detail: { level: 'high', source: 'plan' } })]));
-    } finally { spy.mockRestore(); await rm(home, { recursive: true, force: true }); }
+    } finally { spy.mockRestore(); await real.idle(); await rm(home, { recursive: true, force: true }); }
   });
 
   it('keeps work results and reports one contextual process failure until recovery', async () => {
@@ -1678,7 +1698,8 @@ suite('plugin log adapter', () => {
   ])('logs applied rewrites only, and preserves a next-hook rethrow, abandoned=$abandoned', async ({ abandoned, text }) => {
     const home = await mkdtemp(join(tmpdir(), 'auto-effort-changes-'));
     const e = engine({}, { env: { HOME: home, PLUGIN_LOG_DIR: home } });
-    e.$.process.run = async (argv) => { const r = await promisify(execFile)('/bin/sh', argv.slice(1)); return { exitCode: 0, ...r }; };
+    const real = tracked(async (argv: readonly string[]) => ({ exitCode: 0, ...(await promisify(execFile)('/bin/sh', argv.slice(1))) }));
+    e.$.process.run = real.run;
     try {
       await e.start(); await e.prompt(); await e.step({});
       await e.step({ index: 1, effort: 'high' });
@@ -1698,7 +1719,7 @@ suite('plugin log adapter', () => {
       expect(await read('errors')).toEqual(abandoned ? [] : failed);
       expect((await read('info')).filter((r) => r.event === 'request-abandoned')).toEqual(abandoned ? dropped : []);
       expect(e.logs.filter((line) => line.startsWith('request '))).toEqual(abandoned ? [] : ['request failed: upstream failed']);
-    } finally { await rm(home, { recursive: true, force: true }); }
+    } finally { await real.idle(); await rm(home, { recursive: true, force: true }); }
   });
 });
 
@@ -1807,13 +1828,13 @@ suite('shell runs', () => {
     const run = e.$.process.run;
     e.$.process.run = async (argv, options) => (runs.push({ argv, cwd: (options as { cwd?: string } | undefined)?.cwd }), run(argv, options));
     await e.start(); await e.prompt(); await e.end();
-    await vi.waitFor(() => expect(runs.filter(({ argv }) => argv[3] === 'retention')).toHaveLength(1));
+    await until(() => expect(runs.filter(({ argv }) => argv[3] === 'retention')).toHaveLength(1));
     expect(runs.find(({ argv }) => argv[3] === 'plugin-log-dir')?.cwd).toBe('/');
     expect(runs.find(({ argv }) => argv[3] === 'retention')).toEqual({ argv: retentionArgv('sess1', { decisions: '/logs/auto-effort/decisions.jsonl', state: '/fake-home/u/.local/state/auto-effort/state.json' }), cwd: '/' });
     // A session started again in this process (a resume) spares its own files, not the first session's.
     e.sess.id = 'sess2';
     await e.start();
-    await vi.waitFor(() => expect(runs.filter(({ argv }) => argv[3] === 'retention')).toHaveLength(2));
+    await until(() => expect(runs.filter(({ argv }) => argv[3] === 'retention')).toHaveLength(2));
     expect(runs.filter(({ argv }) => argv[3] === 'retention')[1]).toEqual({ argv: retentionArgv('sess2', { decisions: '/logs/auto-effort/decisions.jsonl', state: '/fake-home/u/.local/state/auto-effort/state.json' }), cwd: '/' });
   });
 
@@ -1828,9 +1849,9 @@ suite('shell runs', () => {
     const ran: string[][] = [];
     e.$.process.run = async (argv, options) => (argv[3] === 'retention' ? (ran.push(argv), { exitCode: 1, stdout: '', stderr: stderr.replace('%s', vanished) }) : run(argv, options));
     await e.start();
-    await vi.waitFor(() => expect(ran).toHaveLength(1));
+    await until(() => expect(ran).toHaveLength(1));
     await new Promise((resolve) => setImmediate(resolve)); // the retention's result is handled in the microtasks after the run
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'retention-failed').map((row) => [row.level, row.msg])).toEqual(failures.map((failure) => ['warning', `auto-effort: deleting decision logs and state files older than 14 days failed: ${failure}; they stay until the next session start`])));
+    await until(() => expect(e.logged.filter((row) => row.event === 'retention-failed').map((row) => [row.level, row.msg])).toEqual(failures.map((failure) => ['warning', `auto-effort: deleting decision logs and state files older than 14 days failed: ${failure}; they stay until the next session start`])));
   });
 });
 
@@ -1844,7 +1865,7 @@ suite('registration refused by the host mode', () => {
     e.$.tool.register = async () => { throw new Error(refusal); };
     e.$.command.register = async () => { throw new Error(refusal); };
     await e.start(); await e.prompt(); await e.end();
-    await vi.waitFor(() => expect(e.logged.filter((row) => /register-failed$/.test(row.event)).map((row) => [row.level, row.event])).toEqual([['debug', 'tool-register-failed']]));
+    await until(() => expect(e.logged.filter((row) => /register-failed$/.test(row.event)).map((row) => [row.level, row.event])).toEqual([['debug', 'tool-register-failed']]));
     expect(e.logs).toEqual([]);
   });
 
@@ -1852,6 +1873,6 @@ suite('registration refused by the host mode', () => {
     const e = engine({ buttons: true });
     e.$.tool.register = async () => { throw new Error('schema rejected'); };
     await e.start();
-    await vi.waitFor(() => expect(e.logged.filter((row) => row.event === 'tool-register-failed').map((row) => row.level)).toEqual(['error', 'error', 'error', 'error', 'error', 'error']));
+    await until(() => expect(e.logged.filter((row) => row.event === 'tool-register-failed').map((row) => row.level)).toEqual(['error', 'error', 'error', 'error', 'error', 'error']));
   });
 });

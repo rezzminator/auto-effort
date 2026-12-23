@@ -54,12 +54,16 @@ export function fillSegments(existing: string, segment: number, rows: string[], 
 /** Decision logs and per-session state files beside the session's own are deleted past this age, as handoff-compaction keeps its own. */
 export const RETENTION_DAYS = 14;
 
+/** The file each sweep leaves in a folder it swept, `{epoch seconds} {spared glob}`: `libexec/doctor` judges by it. */
+export const SWEEP_RECORD = '.auto-effort-retention';
+
 /**
  * Deletes, in each folder `$2`, `$5`, …, the files matching the glob after it older than `$1` minutes, sparing the files
  * matching the glob after that (the running session's); a folder that is not there is no failure. One `find` per folder,
- * so no process runs per file; every folder is tried, and the exit code is the last failure's.
+ * so no process runs per file; every folder is tried, and the exit code is the last failure's. Each folder first records the
+ * sweep in `SWEEP_RECORD`.
  */
-export const RETENTION_SCRIPT = 'm=$1; shift; s=0; while [ $# -ge 3 ]; do if [ -d "$1" ]; then find "$1" -maxdepth 1 -type f -name "$2" ! -name "$3" -mmin +"$m" -exec rm -f {} + || s=$?; fi; shift 3; done; exit $s';
+export const RETENTION_SCRIPT = 'm=$1; shift; s=0; now=$(date +%s); while [ $# -ge 3 ]; do if [ -d "$1" ]; then printf "%s %s\\n" "$now" "$3" > "$1/' + SWEEP_RECORD + '" || s=$?; find "$1" -maxdepth 1 -type f -name "$2" ! -name "$3" -mmin +"$m" -exec rm -f {} + || s=$?; fi; shift 3; done; exit $s';
 
 /**
  * The failure text of a retention process's result, or undefined when it failed nowhere that matters: exit 0, or only

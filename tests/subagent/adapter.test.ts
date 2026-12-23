@@ -1,4 +1,5 @@
 import { afterEach, describe as suite, expect, it, vi } from 'vitest';
+import { tracked, until } from '../wait.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -304,8 +305,8 @@ suite('waiting for a spawn to return', () => {
     const sent = x.step('a1', 'high', turn.signal);
     await x.tick();
     turn.abort();
-    const stillWaiting = new Promise((r) => setTimeout(() => r('still waiting'), 50));
-    expect(await Promise.race([sent, stillWaiting])).toBe('high');
+    // A wait the abort does not end never returns: the hang is the failure.
+    expect(await sent).toBe('high');
     expect(x.timers).toHaveLength(0);
     expect(x.logs).toEqual([]);
   });
@@ -787,8 +788,8 @@ suite('own test runs and the judge', () => {
   it('R-8: the tool call returns without waiting for the judge', async () => {
     const { x, run } = await withLead();
     await run('npm test', 'FAIL a');
-    const settled = await Promise.race([run('npm test', 'FAIL a').then(() => 'returned'), new Promise((r) => setTimeout(() => r('hung'), 200))]);
-    expect(settled).toBe('returned');
+    // A call that waits for the unanswered judge never returns: the hang is the failure.
+    await run('npm test', 'FAIL a');
     expect(x.judgeCalls).toHaveLength(1);
   });
 
@@ -1365,7 +1366,7 @@ suite('buttons', () => {
     await x.sessionStart();
     const { out } = await x.tool(undefined, UP, {});
     expect(out.result).toContain('the user sets it with /effort');
-    await vi.waitFor(() => expect(log.warnings()).toContain("auto-effort: listing the session's tools failed: list denied; the main chat's refusal names /effort"));
+    await until(() => expect(log.warnings()).toContain("auto-effort: listing the session's tools failed: list denied; the main chat's refusal names /effort"));
     expect(x.logs.some((line) => line.includes("listing the session's tools failed: list denied; the main chat's refusal names /effort"))).toBe(false);
   });
 
@@ -1378,7 +1379,7 @@ suite('buttons', () => {
     x.fireTimers();
     const { out } = await pending;
     expect(out.result).toContain('the user sets it with /effort');
-    await vi.waitFor(() => expect(log.warnings()).toContain("auto-effort: the session's tool list did not answer within 2000 ms; the main chat's refusal names /effort"));
+    await until(() => expect(log.warnings()).toContain("auto-effort: the session's tool list did not answer within 2000 ms; the main chat's refusal names /effort"));
     expect(x.logs.some((line) => line.includes("the session's tool list did not answer within 2000 ms; the main chat's refusal names /effort"))).toBe(false);
   });
 
@@ -1391,7 +1392,7 @@ suite('buttons', () => {
     await x.sessionStart();
     const { out } = await x.tool(undefined, UP, {});
     expect(out.result).toBe(MAIN_REFUSED(undefined));
-    await vi.waitFor(() => expect(log.warnings()).toContain("auto-effort: listing the session's tools failed: no clock; the main chat's refusal names /effort"));
+    await until(() => expect(log.warnings()).toContain("auto-effort: listing the session's tools failed: no clock; the main chat's refusal names /effort"));
     expect(x.logs.some((line) => line.includes("listing the session's tools failed: no clock; the main chat's refusal names /effort"))).toBe(false);
   });
 
@@ -1638,11 +1639,13 @@ suite('plugin log adapter', () => {
   const exec = promisify(execFile);
   const dirs: string[] = [];
   const fresh = async () => { const dir = await mkdtemp(join(tmpdir(), 'effort-plugin-log-')); dirs.push(dir); return dir; };
-  afterEach(async () => { vi.restoreAllMocks(); await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
-  const realRun: NonNullable<Opts['run']> = async (argv, init) => {
-    try { const result = await exec('/bin/sh', argv.slice(1), { timeout: init?.timeoutMs }); return { exitCode: 0, ...result }; }
+  afterEach(async () => { vi.restoreAllMocks(); await real.idle(); await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
+  // No process timeout: the plugin's bounds a healthy host's run, and a loaded one would kill it here.
+  const real = tracked<Parameters<NonNullable<Opts['run']>>, Awaited<ReturnType<NonNullable<Opts['run']>>>>(async (argv) => {
+    try { const result = await exec('/bin/sh', argv.slice(1)); return { exitCode: 0, ...result }; }
     catch (error: any) { return { exitCode: error.code ?? 1, stdout: error.stdout ?? '', stderr: error.stderr ?? String(error) }; }
-  };
+  });
+  const realRun: NonNullable<Opts['run']> = real.run;
   const readRows = async (dir: string, file: string) => {
     let text: string;
     try { text = await readFile(join(dir, file), 'utf8'); }
@@ -1771,21 +1774,21 @@ suite('plugin log adapter', () => {
     await x.sessionStart();
     await x.spawned('Go.', 'L1', { subagentType: 'lead' });
     await x.step('L1', 'low', undefined, OPUS);
-    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThanOrEqual(1));
+    await until(async () => expect((await rows()).length).toBeGreaterThanOrEqual(1));
     await x.spawned('Go.', 'L2', { subagentType: 'lead' });
     await x.step('L2', 'low', undefined, OPUS);
-    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThanOrEqual(2));
+    await until(async () => expect((await rows()).length).toBeGreaterThanOrEqual(2));
     expect(shown()).toEqual(["writing the sub-agents' decision log failed: disk full"]);
     expect((await rows()).every((row) => row.msg === "auto-effort: writing the sub-agents' decision log failed: disk full")).toBe(true);
     const before = (await rows()).length;
     full = false;
     await x.spawned('Go.', 'L3', { subagentType: 'lead' });
     await x.step('L3', 'low', undefined, OPUS);
-    await vi.waitFor(() => expect(x.files.get(join(dir, 'auto-effort/decisions.sess1.subagent.jsonl')) ?? '').not.toBe(''));
+    await until(() => expect(x.files.get(join(dir, 'auto-effort/decisions.sess1.subagent.jsonl')) ?? '').not.toBe(''));
     full = true;
     await x.spawned('Go.', 'L4', { subagentType: 'lead' });
     await x.step('L4', 'low', undefined, OPUS);
-    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThan(before));
+    await until(async () => expect((await rows()).length).toBeGreaterThan(before));
     expect(shown()).toHaveLength(2);
   });
 

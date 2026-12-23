@@ -3,12 +3,15 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appendArgv, levelRow, PLUGIN_LOG_CAP_BYTES, PLUGIN_LOG_HOLD_ROWS, PluginLogQueue, runAborted, type PluginLogIo } from '../plugins/auto-effort/src/plugin-log';
 
 const exec = promisify(execFile);
 const TIMEOUT = '$.process.run failed: $.process.run(/bin/sh) aborted: still running after 15000ms';
 const dirs: string[] = [];
+// A frozen clock: a lock's age is what the test wrote, never how long the machine took to reach the flush.
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: Date.now() }); });
+afterEach(() => { vi.useRealTimers(); });
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
 const fresh = async () => { const dir = await mkdtemp(join(tmpdir(), 'plugin-log-v2-')); dirs.push(dir); return dir; };
 

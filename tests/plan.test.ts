@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { planFor } from '../plugins/auto-effort/src/plan.ts';
 import { compile, resolveSettings } from '../plugins/auto-effort/src/settings.ts';
 
-const plan = (text: string, raw: Record<string, unknown> = {}) => {
+const plan = (text: string, raw: Record<string, unknown> = {}, origin?: { kind: string }) => {
   const { settings } = resolveSettings(raw);
-  return planFor(settings, compile(settings), text);
+  return planFor(settings, compile(settings), text, origin);
 };
 
 // R2: the first request of a turn runs at `planLevel`; `xhigh` when the prompt matches `planUpshiftPatterns` or is longer than a
@@ -57,6 +57,31 @@ describe('planFor', () => {
   });
 });
 
+
+describe('prompt origin', () => {
+  const raw = { ...SHIPPED, planUpshiftPatterns: ['\\bthink'] };
+  it.each([
+    ['composer', { kind: 'composer' }, 'xhigh', 'length'],
+    ['bridge', { kind: 'bridge' }, 'xhigh', 'length'],
+    ['slack-ping', { kind: 'slack-ping' }, 'xhigh', 'length'],
+    ['absent', undefined, 'xhigh', 'length'],
+    ['sdk', { kind: 'sdk' }, 'high', null],
+    ['unclassified', { kind: 'unclassified' }, 'high', null],
+    ['peer', { kind: 'peer' }, 'high', null],
+    ['task-notification', { kind: 'task-notification' }, 'high', null],
+    ['auto-continuation', { kind: 'auto-continuation' }, 'high', null],
+    ['plugin', { kind: 'plugin' }, 'high', null],
+  ])('a long prompt from %s plans at the right level', (_name, origin, level, upshift) => {
+    expect(plan('x'.repeat(2000), raw, origin)).toMatchObject({ level, upshift });
+  });
+  it('upshifts a pattern match only for a person', () => {
+    expect(plan('think about it', raw, { kind: 'composer' })).toMatchObject({ level: 'xhigh', upshift: 'pattern' });
+    expect(plan('think about it', raw, { kind: 'peer' })).toMatchObject({ level: 'high', upshift: null, reason: 'planning turn' });
+  });
+  it('keeps the hints for a machine prompt', () => {
+    expect(plan('design it', SHIPPED, { kind: 'peer' })).toMatchObject({ level: 'high', hints: ['design'] });
+  });
+});
 
 describe('prompt hints', () => {
   it('hints without moving the default level and excludes casual thought', () => {

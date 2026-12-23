@@ -6,7 +6,7 @@ import type { View } from './command';
 import { cleanSwitch, gateOf, Marks, recheckAt, type Gate, type Persisted, type Unsafe } from './gate';
 import { clamp, isEffort, levelsWithin, rank, stepUp, type Effort } from './levels';
 import { modelVariant, normalizeModel } from './model';
-import { planFor } from './plan';
+import { planFor, type Origin } from './plan';
 import { compile, type Compiled, type Settings } from './settings';
 import { stateOf, type EffortState } from './state';
 import { canaryNotice, checksAgain, countdownNote, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, quote, reminderLine, setText, shortReason } from './text';
@@ -143,6 +143,8 @@ export class Controller {
   private turn: Turn | null = null;
   private turnId: string | undefined;
   private pendingText: string | undefined;
+  /** Who sent the prompt that set `pendingText`. */
+  private pendingOrigin: Origin | undefined;
   /** The `at` (ms) of the prompt that set `pendingText`, when it was typed over a running turn. */
   private pendingAt: number | undefined;
   private lastModel: string | undefined;
@@ -231,6 +233,7 @@ export class Controller {
     this.turn = null;
     this.turnId = undefined;
     this.pendingText = undefined;
+    this.pendingOrigin = undefined;
     this.pendingAt = undefined;
     this.lastModel = undefined;
     this.inflight = undefined;
@@ -256,19 +259,23 @@ export class Controller {
    * A prompt arrives. One typed between turns, or typed mid-turn to wait for the running turn, starts a turn: that turn is
    * planned from it. One delivered into the running turn gets no reminder; its text only plans a next turn no prompt announces.
    */
-  onPrompt(input: { text: string; model: string | undefined; midTurn: boolean; wait?: boolean; at?: number }): { reminder?: string; rows: Row[] } {
+  onPrompt(input: { text: string; model: string | undefined; midTurn: boolean; wait?: boolean; at?: number; origin?: Origin }): { reminder?: string; rows: Row[] } {
     if (input.midTurn && input.wait !== true) {
-      if (this.pendingText === undefined) this.pendingAt = input.at;
-      this.pendingText ??= input.text;
+      if (this.pendingText === undefined) {
+        this.pendingAt = input.at;
+        this.pendingText = input.text;
+        this.pendingOrigin = input.origin;
+      }
       return { rows: [] };
     }
     this.pendingText = input.text;
+    this.pendingOrigin = input.origin;
     this.pendingAt = input.midTurn ? input.at : undefined;
     if (input.model !== undefined) this.lastModel = input.model;
     const s = this.settingsNow;
     if (!s.turnReminder || !this.enabled || this.pin !== null || this.toolName === undefined || input.model === undefined) return { rows: [] };
     if (!this.gate(input.model).active) return { rows: [] };
-    const plan = planFor(s, this.compiled, input.text);
+    const plan = planFor(s, this.compiled, input.text, input.origin);
     return { reminder: reminderLine({ ...plan, tool: this.toolName, chars: input.text.length, hintLevel: clamp('xhigh', s.floor, s.ceiling), raiseDecay: s.raiseDecay, floor: s.floor }), rows: [] };
   }
 
@@ -286,6 +293,7 @@ export class Controller {
   dropPending(text: string): void {
     if (this.pendingText !== text) return;
     this.pendingText = undefined;
+    this.pendingOrigin = undefined;
     this.pendingAt = undefined;
   }
 
@@ -330,8 +338,10 @@ export class Controller {
     this.turnId = input.turnId;
     this.lastModel = input.model;
     const text = newTurn ? this.pendingText : undefined;
+    const origin = newTurn ? this.pendingOrigin : undefined;
     if (newTurn) {
       this.pendingText = undefined;
+      this.pendingOrigin = undefined;
       this.pendingAt = undefined;
     }
     const gate = this.gate(input.model);
@@ -369,7 +379,7 @@ export class Controller {
     }
 
     if (this.turn === null || this.turn.id !== input.turnId) {
-      const plan = planFor(s, this.compiled, text ?? '');
+      const plan = planFor(s, this.compiled, text ?? '', origin);
       // The main chat's own level outranks the plan: the turn is still planned and logged, and runs at the level it set.
       const held = this.override;
       this.turn = {

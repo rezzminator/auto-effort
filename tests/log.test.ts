@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe as suite, expect, it } from 'vitest';
@@ -85,18 +85,25 @@ suite('retentionArgv', () => {
       mkdirSync(logs); mkdirSync(state);
       age(logs, [
         ['decisions.old.jsonl', 15 * DAY], ['decisions.old.2.jsonl', 15 * DAY], ['decisions.old.subagent.jsonl', 15 * DAY],
-        ['decisions.edge.jsonl', 14 * DAY + 120], ['decisions.young.jsonl', 14 * DAY - 120],
+        ['decisions.edge.jsonl', 14 * DAY + 3600], ['decisions.young.jsonl', 14 * DAY - 3600],
         ['decisions.sess-1.jsonl', 30 * DAY], ['decisions.sess-1.3.jsonl', 30 * DAY], ['decisions.sess-1.subagent.jsonl', 30 * DAY],
         ['info.jsonl', 30 * DAY], ['decisions.jsonl', 30 * DAY], ['notes.old.jsonl', 30 * DAY],
       ]);
       age(state, [
-        ['state.old.json', 15 * DAY], ['state.edge.json', 14 * DAY + 120], ['state.young.json', 14 * DAY - 120],
+        ['state.old.json', 15 * DAY], ['state.edge.json', 14 * DAY + 3600], ['state.young.json', 14 * DAY - 3600],
         ['state.sess-1.json', 30 * DAY], ['state.json', 30 * DAY], ['other.old.json', 30 * DAY], ['state.old.json.tmp', 30 * DAY],
       ]);
       const argv = retentionArgv('sess-1', { decisions: `${logs}/decisions.jsonl`, state: `${state}/state.json` })!;
+      const before = Math.floor(Date.now() / 1000);
       execFileSync(argv[0]!, argv.slice(1), { cwd: '/' });
-      expect(readdirSync(logs).sort()).toEqual(['decisions.jsonl', 'decisions.sess-1.3.jsonl', 'decisions.sess-1.jsonl', 'decisions.sess-1.subagent.jsonl', 'decisions.young.jsonl', 'info.jsonl', 'notes.old.jsonl']);
-      expect(readdirSync(state).sort()).toEqual(['other.old.json', 'state.json', 'state.old.json.tmp', 'state.sess-1.json', 'state.young.json']);
+      // Each swept folder records when, and what was spared: the doctor warns only on what that sweep should have taken.
+      for (const [dir, spared] of [[logs, 'decisions.sess-1.*'], [state, 'state.sess-1.json']] as const) {
+        const [at, spare] = readFileSync(join(dir, '.auto-effort-retention'), 'utf8').trimEnd().split(' ');
+        expect(spare).toBe(spared);
+        expect(Number(at) >= before && Number(at) <= Math.floor(Date.now() / 1000), `sweep time ${at}`).toBe(true);
+      }
+      expect(readdirSync(logs).sort()).toEqual(['.auto-effort-retention', 'decisions.jsonl', 'decisions.sess-1.3.jsonl', 'decisions.sess-1.jsonl', 'decisions.sess-1.subagent.jsonl', 'decisions.young.jsonl', 'info.jsonl', 'notes.old.jsonl']);
+      expect(readdirSync(state).sort()).toEqual(['.auto-effort-retention', 'other.old.json', 'state.json', 'state.old.json.tmp', 'state.sess-1.json', 'state.young.json']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -116,7 +123,7 @@ suite('retentionArgv', () => {
       chmodSync(logs, 0o500);
       const argv = retentionArgv('sess-1', { decisions: `${logs}/decisions.jsonl`, state: `${state}/state.json` })!;
       const out = spawnSync(argv[0]!, argv.slice(1), { cwd: '/', encoding: 'utf8' });
-      expect([out.status === 0, readdirSync(logs), readdirSync(state)]).toEqual([false, ['decisions.old.jsonl'], []]);
+      expect([out.status === 0, readdirSync(logs), readdirSync(state)]).toEqual([false, ['decisions.old.jsonl'], ['.auto-effort-retention']]);
     } finally { chmodSync(logs, 0o700); rmSync(root, { recursive: true, force: true }); }
   });
 

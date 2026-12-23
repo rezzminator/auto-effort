@@ -307,10 +307,8 @@ describe('compile', () => {
     expect(hits('=== 10 failed, 2 passed in 0.31s ===')).toBe(true);
     expect(hits('test result: ok. 11 passed; 1 failed; 0 ignored')).toBe(true);
     expect(hits('Tests  2 failing')).toBe(true);
-    const digits = '7'.repeat(100_000);
-    const started = performance.now();
-    expect(hits(digits)).toBe(false);
-    expect(performance.now() - started).toBeLessThan(500);
+    // A pattern that backtracks over this never returns in a CI job's time; a linear one takes milliseconds.
+    expect(hits('7'.repeat(5_000_000))).toBe(false);
   });
 });
 
