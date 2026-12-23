@@ -119,8 +119,10 @@ export const askRelayText = (why: string, current: string, to: string, message: 
 export const askFailedText = (why: string, current: string): string => `The ask could not be delivered (${why}); nothing changed, and your effort stays at ${current}.`;
 
 /** The message the spawner reads: who asks, from what, for what and why, and the exact call that grants it. Laid out in plain text: the engine draws nothing on a plugin's own prompt. */
-export function askMessage(ask: { type: string; name: string | undefined; id: string; current: Effort; asked: Effort; reason: string; grantTool: string }): string {
-  const who = ask.name === undefined ? ask.type : `${ask.type} "${ask.name}"`;
+export function askMessage(ask: { type: string; name: string | undefined; task: string | undefined; id: string; current: Effort; asked: Effort; reason: string; grantTool: string }): string {
+  const named = ask.name === undefined ? ask.type : `${ask.type} "${ask.name}"`;
+  const task = ask.task?.replace(/\s+/g, ' ').trim();
+  const who = task ? `${named} (${task})` : named;
   const call = `${ask.grantTool}(${JSON.stringify({ agent: ask.id, level: ask.asked })})`;
   return [
     `🧠 Your sub-agent ${who} asks to think ${direction(ask.current, ask.asked)}`,

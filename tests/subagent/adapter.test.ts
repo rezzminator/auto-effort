@@ -1260,11 +1260,11 @@ suite('buttons', () => {
 
   it("effort_ask: a child of an agent goes to that agent's inbox, named by the name it was spawned under", async () => {
     const x = engine(new Map(), { files: LEAD });
-    await x.spawned('Build X.', 'L2', { subagentType: 'lead', parentAgentId: 'P7', name: 'builder-2' });
+    await x.spawned('Build X.', 'L2', { subagentType: 'lead', parentAgentId: 'P7', name: 'builder-2', description: 'Build the parser' });
     await x.sessionStart();
     expect((await x.tool('L2', ASK, { level: 'xhigh', reason: 'stuck' })).out.result).toBe(ASKED('medium'));
     await sent(x, 1);
-    expect(x.sends).toEqual([{ to: { agentId: 'P7' }, text: askText('lead "builder-2"', 'medium', 'xhigh', 'L2', 'stuck') }]);
+    expect(x.sends).toEqual([{ to: { agentId: 'P7' }, text: askText('lead "builder-2" (Build the parser)', 'medium', 'xhigh', 'L2', 'stuck') }]);
     expect(x.prompts).toEqual([]);
   });
 
@@ -1355,7 +1355,7 @@ suite('buttons', () => {
   });
 
   it('a plugin reload between an ask and its delivery: the next copy sends it, once', async () => {
-    const agents = [{ id: 'G1', status: 'running', type: 'general-purpose', description: '' }];
+    const agents = [{ id: 'G1', status: 'running', type: 'general-purpose', description: 'Map the callers' }];
     const first = engine(new Map(), { agents });
     await first.spawned('[effort: low] Map X.', 'G1', { subagentType: 'general-purpose' });
     await first.sessionStart();
@@ -1364,7 +1364,7 @@ suite('buttons', () => {
     const second = engine(first.state, { agents });
     await second.sessionStart();
     await sent(second, 1);
-    expect(second.prompts).toEqual([{ text: askText('general-purpose', 'low', 'high', 'G1', 'stuck'), wait: false }]);
+    expect(second.prompts).toEqual([{ text: askText('general-purpose (Map the callers)', 'low', 'high', 'G1', 'stuck'), wait: false }]);
     await second.tick();
     const third = engine(second.state, { agents });
     await third.sessionStart();

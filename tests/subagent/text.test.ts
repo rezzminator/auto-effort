@@ -58,9 +58,9 @@ describe('announcements', () => {
 
 describe('effort_ask and effort_grant texts', () => {
   it('the ask message names the agent, its level, the level asked, the reason and the exact grant call', () => {
-    const message = askMessage({ type: 'lead', name: 'build-x', id: 'a7', current: 'medium', asked: 'high', reason: 'the schema change touches three services', grantTool: 'mcp__thinking-harder__effort_grant' });
+    const message = askMessage({ type: 'lead', name: 'build-x', task: 'Build\n the schema ', id: 'a7', current: 'medium', asked: 'high', reason: 'the schema change touches three services', grantTool: 'mcp__thinking-harder__effort_grant' });
     expect(message).toBe(
-      `🧠 Your sub-agent lead "build-x" asks to think harder
+      `🧠 Your sub-agent lead "build-x" (Build the schema) asks to think harder
 
    ▁▂ medium  →  ▁▂▄ high
    “the schema change touches three services”
@@ -68,7 +68,7 @@ describe('effort_ask and effort_grant texts', () => {
    Grant: call mcp__thinking-harder__effort_grant({"agent":"a7","level":"high"}), loading that tool first if it is not loaded
    Leave: do not answer, and it stays at medium`,
     );
-    expect(askMessage({ type: 'lead', name: undefined, id: 'a7', current: 'high', asked: 'medium', reason: 'routine now', grantTool: 'effort_grant' })).toBe(
+    expect(askMessage({ type: 'lead', name: undefined, task: ' ', id: 'a7', current: 'high', asked: 'medium', reason: 'routine now', grantTool: 'effort_grant' })).toBe(
       `🧠 Your sub-agent lead asks to think lighter
 
    ▁▂▄ high  →  ▁▂ medium

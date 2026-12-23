@@ -887,8 +887,8 @@ const SubDELIVER_TRIES = 40;
 type SubFields = Record<string, unknown>;
 /** What a button tool does: one step either way, back to the automatic rules, an ask to the spawner, or a spawner's grant. */
 type SubButton = SubDirection | 'auto' | 'ask' | 'grant';
-/** Who spawned a steered agent (an agent id, or SubMAIN), and the name it was spawned under. */
-type SubSpawner = { spawner: string; name: string | undefined };
+/** Who spawned a steered agent (an agent id, or SubMAIN), the name it was spawned under, and its task in the spawner's few words. */
+type SubSpawner = { spawner: string; name: string | undefined; task: string | undefined };
 
 function SubMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -1334,7 +1334,7 @@ async function SubRecall(rt: SubRuntime, $: EngineInterface, agentId: string): P
     const open = waitingAsk(agentId);
     const control = definition.control ?? SubMANUAL;
     const manual = definition.control === undefined;
-    rt.spawnerOf.set(agentId, { spawner: kept?.spawner ?? listed?.parentId ?? SubMAIN, name: kept?.name ?? undefined });
+    rt.spawnerOf.set(agentId, { spawner: kept?.spawner ?? listed?.parentId ?? SubMAIN, name: kept?.name ?? undefined, task: listed?.description });
     if (kept?.start) SubNewController(rt, agentId, type, control, kept.start, '', manual, kept);
     else rt.awaiting.set(agentId, { type, control, brief: '', manual });
     if (open !== undefined) SubSendAsk(rt, $, open);
@@ -1406,7 +1406,7 @@ function SubStartOfSpawn(definition: SubDefinition, tagged: SubEffort | undefine
 
 // A spawn returned an id: log what the tag did, tell a steered parent, and start steering the child; one whose definition
 // does not opt in gets a controller only its spawner's effort_grant moves.
-function SubAfterSpawn(rt: SubRuntime, $: EngineInterface, agentId: string, type: string, parentId: string | undefined, name: string | undefined, definition: SubDefinition, tagged: SubEffort | undefined, brief: string): void {
+function SubAfterSpawn(rt: SubRuntime, $: EngineInterface, agentId: string, type: string, parentId: string | undefined, name: string | undefined, task: string | undefined, definition: SubDefinition, tagged: SubEffort | undefined, brief: string): void {
   try {
     const opening = SubStartOfSpawn(definition, tagged);
     if (opening.row) SubRecord(rt, $, agentId, type, opening.row);
@@ -1417,7 +1417,7 @@ function SubAfterSpawn(rt: SubRuntime, $: EngineInterface, agentId: string, type
     }
     const manual = definition.control === undefined;
     const control = definition.control ?? SubMANUAL;
-    rt.spawnerOf.set(agentId, { spawner: parentId ?? SubMAIN, name });
+    rt.spawnerOf.set(agentId, { spawner: parentId ?? SubMAIN, name, task });
     if (opening.level !== undefined) SubNewController(rt, agentId, type, control, opening.level, brief, manual);
     else rt.awaiting.set(agentId, { type, control, brief, manual });
     SubKeep(rt, $, agentId);
@@ -1554,7 +1554,7 @@ async function SubSendAskNow(rt: SubRuntime, $: EngineInterface, ask: AskRecord,
   const told = { plugin: 'thinking-harder', key: 'told', id: askKey(ask) } as const;
   const { value, version } = await $.state.get(told);
   if (value === true || !(await $.state.set(told, true, { ifVersion: version })).isSet) return;
-  const text = SubAskMessage({ type: ask.type, name: spawn.name, id: ask.agentId, current: ask.from, asked: ask.asked, reason: ask.reason, grantTool });
+  const text = SubAskMessage({ type: ask.type, name: spawn.name, task: spawn.task, id: ask.agentId, current: ask.from, asked: ask.asked, reason: ask.reason, grantTool });
   const why = await SubDeliverAsk($, spawn.spawner, text);
   if (why === undefined) {
     SubRecord(rt, $, ask.agentId, ask.type, { event: 'ask-sent', asked: ask.asked, parent: spawn.spawner });
@@ -2303,7 +2303,7 @@ on('agent.spawn', async ($, e, next) => {
     try {
       const result = await next(tag.kind === 'ok' ? { ...e, prompt } : e);
       if (result.agentId !== undefined) {
-        SubAfterSpawn(rt, $, result.agentId, e.subagentType ?? 'unknown', e.parentAgentId, e.name, definition, tagged, prompt);
+        SubAfterSpawn(rt, $, result.agentId, e.subagentType ?? 'unknown', e.parentAgentId, e.name, e.description, definition, tagged, prompt);
         try {
           await SubWritePin($, result.agentId, { level: SubStartOfSpawn(definition, tagged).level ?? null });
         } catch (error) {
