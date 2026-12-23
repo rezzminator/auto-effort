@@ -48,10 +48,10 @@ The plugin is a function-hooks module; turn function hooks on first:
 export CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1
 ```
 
-Install it inside Claude Code. This repository is its own marketplace, named `professor`:
+Install it inside Claude Code. It comes from Professor's marketplace, which lists every plugin of the family:
 
 ```text
-/plugin marketplace add rezzminator/auto-effort
+/plugin marketplace add rezzminator/professor
 /plugin install auto-effort@professor
 ```
 
