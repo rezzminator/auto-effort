@@ -2,7 +2,7 @@
 
 All notable changes to this plugin are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin follows [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [4.0.0] — 2026-12-24
 
 ### Added
 
@@ -15,11 +15,13 @@ All notable changes to this plugin are recorded here. The format follows [Keep a
 - **To migrate:** an installed `auto-effort@professor` updates to a shim that installs `thinking-harder@professor`, keeps your options and removes itself; run `/reload-plugins`. Old folders move at load, `AUTO_EFFORT_*` variables are still read where the new one is unset (one notice a session), options saved for `auto-effort` still apply, and the model marks and a resumed chat's on/off and pin are read from the old name. Rename your variables, name `mcp__thinking-harder__` where an agent lists the old tools, and point a status line at the new state file (README, Renamed from auto-effort).
 - The state file keeper is a `/bin/bash` process that waits without starting any process, in place of a `sleep` every two seconds per chat. It needs `/bin/bash`; `/doctor` reports a machine without one.
 - Development needs Node 22.12 or newer: vitest 5 and TypeScript 7.
+- A sub-agent's ask reaches its parent as a laid-out message: both levels as meters, the grant call on its own line, and the task the agent was given, so two agents of one type tell apart.
 
 ### Fixed
 
 - The `xhigh` upshift of a long prompt or a `planUpshiftPatterns` match applies only to a prompt you send (typed, through Remote Control or as a Slack ping); a message delivered by a sub-agent, a task notification or other automation plans at `planLevel`. Hints are unchanged.
 - The doctor's `decision-logs` and `state-files` lines warn only on files the last retention sweep should have removed, no longer on one that passed 14 days between two session starts.
+- A refused state write is retried, a fresh sub-agent no longer waits, and a renamed variable is reported once a session.
 
 ## [3.8.0] — 2026-12-22
 

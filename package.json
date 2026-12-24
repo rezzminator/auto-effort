@@ -1,6 +1,6 @@
 {
   "name": "thinking-harder",
-  "version": "3.8.0",
+  "version": "4.0.0",
   "private": true,
   "description": "Automatic reasoning effort for main chats and sub-agents, with planning, cache checks, spawn tags, tripwires and control tools.",
   "type": "module",
