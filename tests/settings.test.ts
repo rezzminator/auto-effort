@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compile, DEFAULTS, resolveSettings } from '../plugins/auto-effort/src/settings.ts';
+import { compile, DEFAULTS, resolveSettings } from '../plugins/thinking-harder/src/settings.ts';
 
 // R12: every knob of R2-R10 is an option, validated at load; an invalid value is reported by key and value, and the default applies.
 describe('resolveSettings', () => {
@@ -111,30 +111,30 @@ describe('resolveSettings', () => {
   });
 });
 
-// The environment layer: AUTO_EFFORT_{OPTION} over the option, over the default. A bad value is reported by its variable name and the option's default applies.
+// The environment layer: THINKING_HARDER_{OPTION} over the option, over the default. A bad value is reported by its variable name and the option's default applies.
 describe('resolveSettings with environment variables', () => {
   const NAMES = {
-    floor: 'AUTO_EFFORT_FLOOR',
-    ceiling: 'AUTO_EFFORT_CEILING',
-    planLevel: 'AUTO_EFFORT_PLAN_LEVEL',
-    hintPatterns: 'AUTO_EFFORT_HINT_PATTERNS',
-    planUpshiftPatterns: 'AUTO_EFFORT_PLAN_UPSHIFT_PATTERNS',
-    planUpshiftChars: 'AUTO_EFFORT_PLAN_UPSHIFT_CHARS',
-    raiseDecay: 'AUTO_EFFORT_RAISE_DECAY',
-    turnReminder: 'AUTO_EFFORT_TURN_REMINDER',
-    escalateAfterFailures: 'AUTO_EFFORT_ESCALATE_AFTER_FAILURES',
-    failurePatterns: 'AUTO_EFFORT_FAILURE_PATTERNS',
-    failureTools: 'AUTO_EFFORT_FAILURE_TOOLS',
-    userEffortPins: 'AUTO_EFFORT_USER_EFFORT_PINS',
-    models: 'AUTO_EFFORT_MODELS',
-    unknownModels: 'AUTO_EFFORT_UNKNOWN_MODELS',
-    probationSwitches: 'AUTO_EFFORT_PROBATION_SWITCHES',
-    canaryThreshold: 'AUTO_EFFORT_CANARY_THRESHOLD',
-    cacheTtlSeconds: 'AUTO_EFFORT_CACHE_TTL_SECONDS',
-    statusLine: 'AUTO_EFFORT_STATUS_LINE',
-    stateFile: 'AUTO_EFFORT_STATE_FILE',
-    lowerOnPass: 'AUTO_EFFORT_LOWER_ON_PASS',
-    testCommandPatterns: 'AUTO_EFFORT_TEST_COMMAND_PATTERNS',
+    floor: 'THINKING_HARDER_FLOOR',
+    ceiling: 'THINKING_HARDER_CEILING',
+    planLevel: 'THINKING_HARDER_PLAN_LEVEL',
+    hintPatterns: 'THINKING_HARDER_HINT_PATTERNS',
+    planUpshiftPatterns: 'THINKING_HARDER_PLAN_UPSHIFT_PATTERNS',
+    planUpshiftChars: 'THINKING_HARDER_PLAN_UPSHIFT_CHARS',
+    raiseDecay: 'THINKING_HARDER_RAISE_DECAY',
+    turnReminder: 'THINKING_HARDER_TURN_REMINDER',
+    escalateAfterFailures: 'THINKING_HARDER_ESCALATE_AFTER_FAILURES',
+    failurePatterns: 'THINKING_HARDER_FAILURE_PATTERNS',
+    failureTools: 'THINKING_HARDER_FAILURE_TOOLS',
+    userEffortPins: 'THINKING_HARDER_USER_EFFORT_PINS',
+    models: 'THINKING_HARDER_MODELS',
+    unknownModels: 'THINKING_HARDER_UNKNOWN_MODELS',
+    probationSwitches: 'THINKING_HARDER_PROBATION_SWITCHES',
+    canaryThreshold: 'THINKING_HARDER_CANARY_THRESHOLD',
+    cacheTtlSeconds: 'THINKING_HARDER_CACHE_TTL_SECONDS',
+    statusLine: 'THINKING_HARDER_STATUS_LINE',
+    stateFile: 'THINKING_HARDER_STATE_FILE',
+    lowerOnPass: 'THINKING_HARDER_LOWER_ON_PASS',
+    testCommandPatterns: 'THINKING_HARDER_TEST_COMMAND_PATTERNS',
   } as const;
 
   it('names one variable per option', () => {
@@ -223,7 +223,7 @@ describe('resolveSettings with environment variables', () => {
     expect([settings.floor, settings.ceiling]).toEqual(['low', 'xhigh']);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('"floor"');
-    expect(errors[0]).toContain('"floor" ("high", from AUTO_EFFORT_FLOOR)');
+    expect(errors[0]).toContain('"floor" ("high", from THINKING_HARDER_FLOOR)');
     expect(errors[0]).toContain('"ceiling" ("low")');
   });
 
@@ -235,7 +235,7 @@ describe('resolveSettings with environment variables', () => {
 
   it('quotes a short piece of a rejected variable, never the whole value', () => {
     const { errors } = resolveSettings({}, { planLevel: 'x'.repeat(5000) });
-    expect(errors[0]).toContain('AUTO_EFFORT_PLAN_LEVEL');
+    expect(errors[0]).toContain('THINKING_HARDER_PLAN_LEVEL');
     expect(errors[0]!.length).toBeLessThan(400);
   });
 });
@@ -307,10 +307,8 @@ describe('compile', () => {
     expect(hits('=== 10 failed, 2 passed in 0.31s ===')).toBe(true);
     expect(hits('test result: ok. 11 passed; 1 failed; 0 ignored')).toBe(true);
     expect(hits('Tests  2 failing')).toBe(true);
-    const digits = '7'.repeat(100_000);
-    const started = performance.now();
-    expect(hits(digits)).toBe(false);
-    expect(performance.now() - started).toBeLessThan(500);
+    // A pattern that backtracks over this never returns in a CI job's time; a linear one takes milliseconds.
+    expect(hits('7'.repeat(5_000_000))).toBe(false);
   });
 });
 
@@ -321,5 +319,5 @@ it('parses hintPatterns and reports a bad regex by option or environment name', 
     expect(result.errors.join()).toContain('hintPatterns');
     expect(result.settings.hintPatterns).toEqual(DEFAULTS.hintPatterns);
   }
-  expect(resolveSettings({}, { hintPatterns: '["["]' }).errors.join()).toContain('AUTO_EFFORT_HINT_PATTERNS');
+  expect(resolveSettings({}, { hintPatterns: '["["]' }).errors.join()).toContain('THINKING_HARDER_HINT_PATTERNS');
 });

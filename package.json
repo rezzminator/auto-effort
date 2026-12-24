@@ -1,23 +1,23 @@
 {
-  "name": "auto-effort",
-  "version": "3.8.0",
+  "name": "thinking-harder",
+  "version": "4.0.0",
   "private": true,
   "description": "Automatic reasoning effort for main chats and sub-agents, with planning, cache checks, spawn tags, tripwires and control tools.",
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=18"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "test": "vitest run --dir tests",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.hooks.json",
-    "validate:plugin": "claude plugin validate --strict plugins/auto-effort",
+    "validate:plugin": "claude plugin validate --strict plugins/thinking-harder",
     "release:check": "scripts/release-check.sh"
   },
   "devDependencies": {
-    "@types/node": "^22.10.2",
-    "typescript": "^5.7.2",
-    "vitest": "^3.2.4"
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   },
   "keywords": [
     "claude-code",

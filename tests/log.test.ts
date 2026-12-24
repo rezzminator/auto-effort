@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe as suite, expect, it } from 'vitest';
-import { fillSegments, retentionArgv, retentionFailure, sessionLogPath } from '../plugins/auto-effort/src/log.ts';
+import { fillSegments, retentionArgv, retentionFailure, sessionLogPath } from '../plugins/thinking-harder/src/log.ts';
 
 const rows = (from: number, count: number) => Array.from({ length: count }, (_, n) => `{"n":${from + n}}`);
 const text = (list: string[]) => list.join('\n') + '\n';
@@ -78,35 +78,42 @@ suite('retentionArgv', () => {
   };
 
   it("deletes the decision logs and per-session state files older than 14 days, the session's own and every other file kept", () => {
-    const root = mkdtempSync(join(tmpdir(), 'auto-effort-retention-'));
+    const root = mkdtempSync(join(tmpdir(), 'thinking-harder-retention-'));
     try {
       const logs = join(root, 'logs');
       const state = join(root, 'state');
       mkdirSync(logs); mkdirSync(state);
       age(logs, [
         ['decisions.old.jsonl', 15 * DAY], ['decisions.old.2.jsonl', 15 * DAY], ['decisions.old.subagent.jsonl', 15 * DAY],
-        ['decisions.edge.jsonl', 14 * DAY + 120], ['decisions.young.jsonl', 14 * DAY - 120],
+        ['decisions.edge.jsonl', 14 * DAY + 3600], ['decisions.young.jsonl', 14 * DAY - 3600],
         ['decisions.sess-1.jsonl', 30 * DAY], ['decisions.sess-1.3.jsonl', 30 * DAY], ['decisions.sess-1.subagent.jsonl', 30 * DAY],
         ['info.jsonl', 30 * DAY], ['decisions.jsonl', 30 * DAY], ['notes.old.jsonl', 30 * DAY],
       ]);
       age(state, [
-        ['state.old.json', 15 * DAY], ['state.edge.json', 14 * DAY + 120], ['state.young.json', 14 * DAY - 120],
+        ['state.old.json', 15 * DAY], ['state.edge.json', 14 * DAY + 3600], ['state.young.json', 14 * DAY - 3600],
         ['state.sess-1.json', 30 * DAY], ['state.json', 30 * DAY], ['other.old.json', 30 * DAY], ['state.old.json.tmp', 30 * DAY],
       ]);
       const argv = retentionArgv('sess-1', { decisions: `${logs}/decisions.jsonl`, state: `${state}/state.json` })!;
+      const before = Math.floor(Date.now() / 1000);
       execFileSync(argv[0]!, argv.slice(1), { cwd: '/' });
-      expect(readdirSync(logs).sort()).toEqual(['decisions.jsonl', 'decisions.sess-1.3.jsonl', 'decisions.sess-1.jsonl', 'decisions.sess-1.subagent.jsonl', 'decisions.young.jsonl', 'info.jsonl', 'notes.old.jsonl']);
-      expect(readdirSync(state).sort()).toEqual(['other.old.json', 'state.json', 'state.old.json.tmp', 'state.sess-1.json', 'state.young.json']);
+      // Each swept folder records when, and what was spared: the doctor warns only on what that sweep should have taken.
+      for (const [dir, spared] of [[logs, 'decisions.sess-1.*'], [state, 'state.sess-1.json']] as const) {
+        const [at, spare] = readFileSync(join(dir, '.thinking-harder-retention'), 'utf8').trimEnd().split(' ');
+        expect(spare).toBe(spared);
+        expect(Number(at) >= before && Number(at) <= Math.floor(Date.now() / 1000), `sweep time ${at}`).toBe(true);
+      }
+      expect(readdirSync(logs).sort()).toEqual(['.thinking-harder-retention', 'decisions.jsonl', 'decisions.sess-1.3.jsonl', 'decisions.sess-1.jsonl', 'decisions.sess-1.subagent.jsonl', 'decisions.young.jsonl', 'info.jsonl', 'notes.old.jsonl']);
+      expect(readdirSync(state).sort()).toEqual(['.thinking-harder-retention', 'other.old.json', 'state.json', 'state.old.json.tmp', 'state.sess-1.json', 'state.young.json']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it('does nothing, and succeeds, when the folders are absent', () => {
-    const argv = retentionArgv('sess-1', { decisions: '/nonexistent-auto-effort-logs/decisions.jsonl', state: '/nonexistent-auto-effort-state/state.json' })!;
+    const argv = retentionArgv('sess-1', { decisions: '/nonexistent-thinking-harder-logs/decisions.jsonl', state: '/nonexistent-thinking-harder-state/state.json' })!;
     expect(execFileSync(argv[0]!, argv.slice(1), { encoding: 'utf8' })).toBe('');
   });
 
   it('sweeps the state folder when the decision-log folder fails, and exits non-zero', () => {
-    const root = mkdtempSync(join(tmpdir(), 'auto-effort-retention-'));
+    const root = mkdtempSync(join(tmpdir(), 'thinking-harder-retention-'));
     const logs = join(root, 'logs');
     try {
       const state = join(root, 'state');
@@ -116,7 +123,7 @@ suite('retentionArgv', () => {
       chmodSync(logs, 0o500);
       const argv = retentionArgv('sess-1', { decisions: `${logs}/decisions.jsonl`, state: `${state}/state.json` })!;
       const out = spawnSync(argv[0]!, argv.slice(1), { cwd: '/', encoding: 'utf8' });
-      expect([out.status === 0, readdirSync(logs), readdirSync(state)]).toEqual([false, ['decisions.old.jsonl'], []]);
+      expect([out.status === 0, readdirSync(logs), readdirSync(state)]).toEqual([false, ['decisions.old.jsonl'], ['.thinking-harder-retention']]);
     } finally { chmodSync(logs, 0o700); rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -132,7 +139,7 @@ suite('retentionArgv', () => {
   it.each([
     ['nothing to sweep', {}],
     ['a relative state file alone', { state: 'state.json' }],
-    ['a relative decision-log folder alone', { decisions: 'logs/auto-effort/decisions.jsonl' }],
+    ['a relative decision-log folder alone', { decisions: 'logs/thinking-harder/decisions.jsonl' }],
   ])('returns no run for %s', (_, files) => {
     expect(retentionArgv('s1', files)).toBeUndefined();
   });

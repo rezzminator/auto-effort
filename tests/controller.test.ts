@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { Controller, readSessionState, type Row } from '../plugins/auto-effort/src/controller.ts';
-import { EMPTY_PERSISTED, markUnsafe, type Persisted } from '../plugins/auto-effort/src/gate.ts';
-import { resolveSettings } from '../plugins/auto-effort/src/settings.ts';
-import { countdownNote, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, setText } from '../plugins/auto-effort/src/text.ts';
+import { Controller, readSessionState, type Row } from '../plugins/thinking-harder/src/controller.ts';
+import { EMPTY_PERSISTED, markUnsafe, type Persisted } from '../plugins/thinking-harder/src/gate.ts';
+import { resolveSettings } from '../plugins/thinking-harder/src/settings.ts';
+import { countdownNote, decayNote, deescalationLine, escalationLine, handBackText, heldLine, levelNote, setText } from '../plugins/thinking-harder/src/text.ts';
 
 const OPUS = 'claude-opus-5-5';
 const NOVA = 'claude-nova-9';
-const TOOL = 'mcp__auto-effort__set_effort';
+const TOOL = 'mcp__thinking-harder__set_effort';
 const usage = (input: number, cacheRead: number, cacheWrite: number, output = 100) => ({ input_tokens: input, output_tokens: output, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite });
 
 // The model rows this plugin shipped until it named no model, and the planning it shipped until turns planned at medium with no
@@ -46,7 +46,7 @@ describe('planning level (R2)', () => {
     r.prompt();
     const first = r.step('t1', 0).plan;
     expect(first).toMatchObject({ send: 'high', level: 'high', source: 'plan', reason: 'planning turn', newTurn: true });
-    expect(r.ctl.stateNow()).toEqual({ version: 3, mode: 'auto', level: 'high', reason: 'planning turn' });
+    expect(r.ctl.stateNow()).toEqual({ version: 4, mode: 'auto', level: 'high', reason: 'planning turn' });
     expect(r.step('t1', 1).plan).toMatchObject({ send: 'high', level: 'high', source: 'plan', newTurn: false });
   });
 
@@ -90,7 +90,7 @@ describe('set_effort (R3, R6)', () => {
     expect(r.set({ level: 'medium', reason: 'mechanical rename' }).text).toBe(setText('medium', 'medium', 'medium', 'xhigh'));
     const next = r.step('t1', 1).plan;
     expect(next).toMatchObject({ send: 'medium', level: 'medium', source: 'model', reason: 'mechanical rename' });
-    expect(r.ctl.stateNow()).toEqual({ version: 3, mode: 'model', level: 'medium', reason: 'mechanical rename' });
+    expect(r.ctl.stateNow()).toEqual({ version: 4, mode: 'model', level: 'medium', reason: 'mechanical rename' });
     expect(r.step('t1', 2).plan).toMatchObject({ send: 'medium', source: 'model' });
   });
 
@@ -165,7 +165,7 @@ describe('set_effort (R3, R6)', () => {
     pinned.step('t1', 0, { effort: 'xhigh' });
     pinned.prompt();
     pinned.step('t2', 0, { effort: 'low' });
-    expect(pinned.set({ level: 'high', reason: 'x' }).text).toMatch(/^Not applied: .*pinned.*\/effort auto or \/auto-effort on resumes/);
+    expect(pinned.set({ level: 'high', reason: 'x' }).text).toMatch(/^Not applied: .*pinned.*\/effort auto or \/thinking-harder on resumes/);
     const off = rig();
     off.ctl.setEnabled(false);
     off.prompt();
@@ -187,7 +187,7 @@ describe('set_effort (R3, R6)', () => {
     r.prompt();
     r.step('t1', 0, { effort: 'xhigh' });
     r.prompt();
-    expect(r.step('t2', 0, { effort: 'ultra' as never }).plan).toMatchObject({ send: undefined, source: 'off', reason: 'claude-opus-5-5 carries effort "ultra", no level auto-effort sets' });
+    expect(r.step('t2', 0, { effort: 'ultra' as never }).plan).toMatchObject({ send: undefined, source: 'off', reason: 'claude-opus-5-5 carries effort "ultra", no level Thinking Harder sets' });
     expect(r.ctl.stateNow()).toMatchObject({ mode: 'off', level: null });
     expect(r.ctl.sessionState()).toMatchObject({ pin: null });
     r.prompt();
@@ -198,7 +198,7 @@ describe('set_effort (R3, R6)', () => {
 // M1, M2: with default options every turn plans at medium, whatever the prompt's length.
 it('plans a turn at medium with default options, for a 5,000-character prompt too', () => {
   const r = rig({}, EMPTY_PERSISTED, {});
-  expect(r.prompt('x'.repeat(5000)).reminder).toBe('Your reasoning effort starts this turn at medium, this response included. Call mcp__auto-effort__set_effort for another level: a raise lasts 20 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.');
+  expect(r.prompt('x'.repeat(5000)).reminder).toBe('Your reasoning effort starts this turn at medium, this response included. Call mcp__thinking-harder__set_effort for another level: a raise lasts 20 requests, then medium returns; a lower one lasts the turn. Mechanical stretches: set low yourself.');
   expect(r.step('t1', 0).plan).toMatchObject({ send: 'medium', level: 'medium', source: 'plan', reason: 'planning turn' });
 });
 
@@ -218,7 +218,7 @@ describe('a raise decays (M3)', () => {
     expect(r.set({ level: 'xhigh', reason: 'root cause' }).text).toBe(setText('xhigh', 'xhigh', 'low', 'xhigh', { requests: 2, planned: 'medium' }));
     expect(r.note()).toBe(levelNote('xhigh'));
     expect(levels(r, 1, 2)).toEqual(['xhigh:model', 'xhigh:model']);
-    expect(r.ctl.stateNow()).toEqual({ version: 3, mode: 'auto', level: 'medium', reason: 'planning turn' });
+    expect(r.ctl.stateNow()).toEqual({ version: 4, mode: 'auto', level: 'medium', reason: 'planning turn' });
     expect(r.note()).toBe(decayNote('medium', TOOL));
     expect(r.note()).toBeUndefined();
     expect(levels(r, 3, 4)).toEqual(['medium:plan', 'medium:plan']);
@@ -336,7 +336,7 @@ describe('a raise decays (M3)', () => {
 });
 
 // A: the main chat's own level wins over every automatic rule and holds within a turn until it ends or calls set_effort with auto;
-// the user's /effort pin and /auto-effort off still outrank it.
+// the user's /effort pin and /thinking-harder off still outrank it.
 describe("the main chat's own level (A)", () => {
   it('expires at the next turn, whose plan and decision row apply', () => {
     const r = rig();
@@ -403,7 +403,7 @@ describe("the main chat's own level (A)", () => {
     expect(r.step('t1', 0).plan).toMatchObject({ send: 'high', level: 'high', source: 'plan', reason: 'planning turn' });
   });
 
-  it("is outranked by the user's /effort pin, expires at the boundary, and planning resumes after /auto-effort on", () => {
+  it("is outranked by the user's /effort pin, expires at the boundary, and planning resumes after /thinking-harder on", () => {
     const r = rig();
     r.prompt();
     r.step('t1', 0, { effort: 'xhigh' });
@@ -418,7 +418,7 @@ describe("the main chat's own level (A)", () => {
     expect(r.step('t3', 0, { effort: 'low' }).plan).toMatchObject({ send: 'high', level: 'high', source: 'plan', reason: 'planning turn' });
   });
 
-  it('is outranked by /auto-effort off; auto is still taken there and says the off holds', () => {
+  it('is outranked by /thinking-harder off; auto is still taken there and says the off holds', () => {
     const r = rig();
     r.prompt();
     r.step('t1', 0);
@@ -432,7 +432,7 @@ describe("the main chat's own level (A)", () => {
     r.prompt();
     expect(r.step('t3', 0).plan).toMatchObject({ send: 'high', source: 'plan' });
     r.ctl.setEnabled(false);
-    expect(r.set({ level: 'auto' }).text).toBe(handBackText({ held: false, level: null, outranked: 'auto-effort is off for this session until /auto-effort on' }));
+    expect(r.set({ level: 'auto' }).text).toBe(handBackText({ held: false, level: null, outranked: 'Thinking Harder is off for this session until /thinking-harder on' }));
     r.ctl.setEnabled(true);
     r.prompt();
     expect(r.step('t4', 0).plan).toMatchObject({ send: 'high', source: 'plan' });
@@ -454,6 +454,21 @@ describe("the main chat's own level (A)", () => {
     expect(r.ctl.sessionState()).toEqual({ enabled: true, pin: null, override: null });
     r.prompt();
     expect(r.step('t1', 0).plan).toMatchObject({ send: 'high', source: 'plan' });
+  });
+
+  it('keeps the level of each request for the pane, pinned ones too, counts them past the kept ones, and starts empty after /clear', () => {
+    const r = rig();
+    r.prompt();
+    r.step('t1', 0);
+    expect(r.ctl.idle()).toBeNull();
+    r.ctl.onEffortCommand('max');
+    r.step('t1', 1, { effort: 'max' });
+    expect(r.ctl.history).toEqual(['high', 'max']);
+    expect(r.ctl.idle()).toBe('your /effort pin at max still applies until /thinking-harder on');
+    for (let i = 2; i < 241; i += 1) r.step('t1', i, { effort: 'max' });
+    expect([r.ctl.history.length, r.ctl.remembered]).toEqual([240, 241]);
+    r.ctl.resetSession();
+    expect(r.ctl.history).toEqual([]);
   });
 
 
@@ -496,7 +511,7 @@ describe('level note for a change inside a turn', () => {
   it.each([
     ['no request of the turn went out yet', (r: ReturnType<typeof rig>): void => { r.prompt(); r.set({ level: 'high' }); }],
     ['the level asked for is the one that went out', (r: ReturnType<typeof rig>): void => { r.prompt(); r.step('t1', 0); r.set({ level: 'medium' }); }],
-    ['auto-effort is off', (r: ReturnType<typeof rig>): void => { r.prompt(); r.step('t1', 0); r.set({ level: 'high' }); r.ctl.setEnabled(false); }],
+    ['Thinking Harder is off', (r: ReturnType<typeof rig>): void => { r.prompt(); r.step('t1', 0); r.set({ level: 'high' }); r.ctl.setEnabled(false); }],
     ['the user pinned the effort', (r: ReturnType<typeof rig>): void => { r.prompt(); r.step('t1', 0); r.set({ level: 'high' }); r.ctl.onEffortCommand('low'); }],
     ['the model gate went unsafe', (r: ReturnType<typeof rig>): void => { r.prompt(); r.step('t1', 0); r.set({ level: 'high' }); r.ctl.loadPersisted(markUnsafe(EMPTY_PERSISTED, OPUS, { fails: 1, at: '2026-01-01T00:00:00.000Z', ratio: 0.1, prevPrompt: 1000, cacheRead: 100, from: 'medium', to: 'high' })); }],
   ] as const)('is not due when %s', (_name, arrange) => {
@@ -512,12 +527,12 @@ describe('stateNow', () => {
     expect(r.ctl.stateNow()).toMatchObject({ mode: 'auto', level: null });
     r.prompt();
     r.step('t1', 0, { effort: 'xhigh' });
-    expect(r.ctl.stateNow()).toEqual({ version: 3, mode: 'auto', level: 'high', reason: 'planning turn' });
+    expect(r.ctl.stateNow()).toEqual({ version: 4, mode: 'auto', level: 'high', reason: 'planning turn' });
     r.tool('Bash', 'FAILED');
     r.tool('Bash', 'FAILED');
-    expect(r.ctl.stateNow()).toEqual({ version: 3, mode: 'auto', level: 'xhigh', reason: '2 failing test runs' });
+    expect(r.ctl.stateNow()).toEqual({ version: 4, mode: 'auto', level: 'xhigh', reason: '2 failing test runs' });
     r.set({ level: 'medium', reason: 'mechanical rename' });
-    expect(r.ctl.stateNow()).toEqual({ version: 3, mode: 'model', level: 'medium', reason: 'mechanical rename' });
+    expect(r.ctl.stateNow()).toEqual({ version: 4, mode: 'model', level: 'medium', reason: 'mechanical rename' });
     r.prompt();
     r.step('t2', 0, { effort: 'low' });
     expect(r.ctl.stateNow()).toMatchObject({ mode: 'pin', level: 'low' });
@@ -529,11 +544,11 @@ describe('stateNow', () => {
     const denied = rig();
     denied.prompt('x', 'claude-sonnet-5');
     denied.step('t1', 0, { model: 'claude-sonnet-5' });
-    expect(denied.ctl.stateNow()).toEqual({ version: 3, mode: 'off', level: null, reason: 'this model is not steered' });
+    expect(denied.ctl.stateNow()).toEqual({ version: 4, mode: 'off', level: null, reason: 'this model is not steered' });
     const none = rig();
     none.prompt();
     none.step('t1', 0, { effort: undefined });
-    expect(none.ctl.stateNow()).toEqual({ version: 3, mode: 'off', level: null, reason: 'this model is not steered' });
+    expect(none.ctl.stateNow()).toEqual({ version: 4, mode: 'off', level: null, reason: 'this model is not steered' });
     none.prompt();
     none.step('t2', 0, { effort: 'xhigh' });
     expect(none.ctl.stateNow()).toMatchObject({ mode: 'auto', level: 'high' });
@@ -576,6 +591,21 @@ describe('turn reminder (R4)', () => {
     expect(queued.reminder).toContain(TOOL);
     expect(r.step('t1', 1).plan).toMatchObject({ level: 'high', source: 'plan', newTurn: false });
     expect(r.step('t2', 0).plan).toMatchObject({ level: 'xhigh', reason: 'planning: prompt asks for thought', newTurn: true });
+  });
+
+  it('plans a long prompt from a machine origin at the planning level, typed to wait or delivered into the turn, and a person\'s at xhigh', () => {
+    const long = 'x'.repeat(2000);
+    const r = rig({ planUpshiftChars: 1500 });
+    r.prompt('rename it');
+    r.step('t1', 0);
+    r.ctl.onPrompt({ text: long, model: OPUS, midTurn: true, wait: true, origin: { kind: 'peer' } });
+    expect(r.step('t2', 0).plan).toMatchObject({ level: 'high', reason: 'planning turn' });
+    r.ctl.onPrompt({ text: long, model: OPUS, midTurn: true, wait: false, origin: { kind: 'task-notification' } });
+    expect(r.step('t3', 0).plan).toMatchObject({ level: 'high', reason: 'planning turn' });
+    r.ctl.onPrompt({ text: long, model: OPUS, midTurn: true, wait: false, origin: { kind: 'composer' } });
+    expect(r.step('t4', 0).plan).toMatchObject({ level: 'xhigh', reason: 'planning: long prompt (2000 chars)' });
+    r.ctl.onPrompt({ text: long, model: OPUS, midTurn: true, wait: false });
+    expect(r.step('t5', 0).plan).toMatchObject({ level: 'xhigh' });
   });
 
   it('keeps the text of a prompt delivered into the running turn for a next turn no prompt announced, with no reminder', () => {
@@ -773,7 +803,7 @@ describe('user pin (R7)', () => {
     expect(r.ctl.stateNow()).toMatchObject({ mode: 'auto', level: 'high' });
     const plan = r.step('t3', 0, { effort: 'medium' }).plan;
     expect(plan).toMatchObject({ send: undefined, level: 'medium', source: 'pin', newTurn: true });
-    expect(r.ctl.stateNow()).toEqual({ version: 3, mode: 'pin', level: 'medium', reason: 'you set /effort; /effort auto or /auto-effort on resumes' });
+    expect(r.ctl.stateNow()).toEqual({ version: 4, mode: 'pin', level: 'medium', reason: 'you set /effort; /effort auto or /thinking-harder on resumes' });
     expect(r.step('t3', 1, { effort: 'medium' }).plan).toMatchObject({ send: undefined, source: 'pin' });
     r.prompt();
     expect(r.step('t4', 0, { effort: 'medium' }).plan).toMatchObject({ send: undefined, source: 'pin' });
@@ -784,7 +814,7 @@ describe('user pin (R7)', () => {
     expect(r.ctl.sessionState()).toEqual({ enabled: true, pin: 'low', override: null });
   });
 
-  it('resumes on `/auto-effort on`', () => {
+  it('resumes on `/thinking-harder on`', () => {
     const r = pinned();
     r.step('t3', 0, { effort: 'medium' });
     r.ctl.setEnabled(true);
@@ -849,7 +879,7 @@ describe('model gate (R8)', () => {
     expect(r.ctl.view().gate).toEqual({ model: NOVA, status: 'probation', active: true });
   });
 
-  it('is off for the session on `/auto-effort off`', () => {
+  it('is off for the session on `/thinking-harder off`', () => {
     const r = rig();
     r.ctl.setEnabled(false);
     r.prompt();
@@ -896,7 +926,7 @@ describe('cache canary (R9)', () => {
     expect(r.step('t1', 2).plan).toMatchObject({ send: 'high', source: 'plan' });
   });
 
-  it('records a miss while auto-effort is off, steering nothing', () => {
+  it('records a miss while Thinking Harder is off, steering nothing', () => {
     const r = rig();
     r.ctl.setEnabled(false);
     r.prompt('x');
@@ -912,7 +942,7 @@ describe('cache canary (R9)', () => {
     const { r, out } = switched(200);
     // The rig's clock: request 1 ended at 1,000,000 ms, the switched one 20 s later.
     expect(out.end.persisted?.unsafe[OPUS]).toEqual({ at: '1970-01-01T00:17:00.000Z', ratio: 0.04, prevPrompt: 5010, cacheRead: 200, from: 'high', to: 'medium', fails: 1 });
-    expect(out.end.warning?.msg).toBe(`auto-effort stopped changing effort on ${OPUS}: after the change from high to medium the cache read was 4.0% of what the previous request cached (the check wants 90%). It checks again at 1970-01-01T01:17:00.000Z. /auto-effort clear ${OPUS} turns it back on.`);
+    expect(out.end.warning?.msg).toBe(`Thinking Harder stopped changing effort on ${OPUS}: after the change from high to medium the cache read was 4.0% of what the previous request cached (the check wants 90%). It checks again at 1970-01-01T01:17:00.000Z. /thinking-harder clear ${OPUS} turns it back on.`);
     expect(r.rows.find((row) => row.event === 'canary')).toMatchObject({ verdict: 'fail' });
     const after = r.step('t1', 2, { effort: 'xhigh' });
     expect(after.plan).toMatchObject({ send: undefined, source: 'off' });
@@ -938,14 +968,14 @@ describe('cache canary (R9)', () => {
     const { out } = switched(200, { model: WIDE });
     expect(Object.keys(out.end.persisted?.unsafe ?? {})).toEqual([WIDE]);
     expect(out.end.model).toBe(WIDE);
-    expect(out.end.warning?.msg).toContain(`It checks again at 1970-01-01T01:17:00.000Z. /auto-effort clear ${WIDE} turns it back on.`);
+    expect(out.end.warning?.msg).toContain(`It checks again at 1970-01-01T01:17:00.000Z. /thinking-harder clear ${WIDE} turns it back on.`);
     const later = rig({}, out.end.persisted);
     later.prompt();
     expect(later.step('t9', 0).plan).toMatchObject({ send: 'high', source: 'plan' });
     later.prompt('x', WIDE);
     const wide = later.step('t10', 0, { model: WIDE });
     expect(wide.plan).toMatchObject({ send: undefined, source: 'off' });
-    expect(wide.plan.warning?.msg).toBe(`auto-effort is off for ${WIDE}: a cache check failed on it earlier. It checks again at 1970-01-01T01:17:00.000Z. /auto-effort clear ${WIDE} turns it back on.`);
+    expect(wide.plan.warning?.msg).toBe(`Thinking Harder is off for ${WIDE}: a cache check failed on it earlier. It checks again at 1970-01-01T01:17:00.000Z. /thinking-harder clear ${WIDE} turns it back on.`);
     expect(later.ctl.view()).toMatchObject({ model: WIDE, gate: { status: 'unsafe' }, unsafe: { from: 'high', to: 'medium' } });
     later.ctl.clear(OPUS);
     later.prompt('x', WIDE);
@@ -953,7 +983,7 @@ describe('cache canary (R9)', () => {
     later.clock.t += 301_000;
     expect(later.step('t11', 0, { model: WIDE }).plan).toMatchObject({ send: 'high', source: 'plan' });
     later.ctl.loadPersisted(out.end.persisted ?? EMPTY_PERSISTED);
-    expect(later.step('t11', 1, { model: WIDE }).plan.warning?.msg).toContain(`auto-effort is off for ${WIDE}`);
+    expect(later.step('t11', 1, { model: WIDE }).plan.warning?.msg).toContain(`Thinking Harder is off for ${WIDE}`);
   });
 
   // The recheck: a mark waits an hour, then the model is steered again and its next switch is judged like any other.
@@ -1031,7 +1061,7 @@ describe('cache canary (R9)', () => {
     expect(fresh.step('t1', 0, { effort: 'xhigh' }).plan).toMatchObject({ send: undefined, source: 'off' });
   });
 
-  it("holds a chat to its own failed check after another chat's clean switch lifted the stored mark, and /auto-effort clear lifts both", () => {
+  it("holds a chat to its own failed check after another chat's clean switch lifted the stored mark, and /thinking-harder clear lifts both", () => {
     const { r } = switched(200);
     r.ctl.loadPersisted(EMPTY_PERSISTED);
     r.prompt();
@@ -1264,13 +1294,13 @@ it('returns warning diagnostics for unsafe and failed-canary decisions', () => {
   const unsafe = markUnsafe(EMPTY_PERSISTED, OPUS, { at: '2026-01-01T00:00:00.000Z', ratio: 0.1, prevPrompt: 1, cacheRead: 0, from: 'high', to: 'medium', fails: 1 });
   const off = rig({}, unsafe);
   const first = off.step('t1', 0).plan;
-  expect(first.warning).toEqual({ event: 'gate-unsafe', msg: expect.stringContaining(`auto-effort is off for ${OPUS}`), where: 'src/controller.ts#beginStep' });
+  expect(first.warning).toEqual({ event: 'gate-unsafe', msg: expect.stringContaining(`Thinking Harder is off for ${OPUS}`), where: 'src/controller.ts#beginStep' });
   expect(off.step('t1', 1).plan.warning?.msg).toBeUndefined();
   const active = rig();
   active.prompt(); active.step('t1', 0, { u: usage(10, 0, 5000) });
   active.set({ level: 'medium', reason: 'rename' });
   const end = active.step('t1', 1, { u: usage(4000, 100, 900) }).end;
-  expect(end.warning).toEqual({ event: 'canary-failed', msg: expect.stringContaining(`auto-effort stopped changing effort on ${OPUS}`), where: 'src/controller.ts#endStep' });
+  expect(end.warning).toEqual({ event: 'canary-failed', msg: expect.stringContaining(`Thinking Harder stopped changing effort on ${OPUS}`), where: 'src/controller.ts#endStep' });
   expect(end.warning?.msg).toContain('stopped changing effort');
 });
 
@@ -1339,7 +1369,7 @@ describe('hand control', () => {
   it('reminds from the plan, clamps the hint level, and logs only pattern sources', () => {
     const r = rig({ ceiling: 'high' }); r.step('t1', 0); r.set({ level: 'medium' });
     expect(r.prompt('DESIGN secret-project').reminder).toContain('starts this turn at high');
-    expect(r.prompt('DESIGN secret-project').reminder).toContain('"design": the mcp__auto-effort__set_effort guide places that kind of work at high');
+    expect(r.prompt('DESIGN secret-project').reminder).toContain('"design": the mcp__thinking-harder__set_effort guide places that kind of work at high');
     expect(r.step('t2', 0).plan.rows).toContainEqual(expect.objectContaining({ event: 'decision', hints: ['\\bdesign'] }));
     expect(r.step('t3', 0).plan.rows).toContainEqual(expect.objectContaining({ event: 'decision', hints: null }));
   });

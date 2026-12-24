@@ -1,13 +1,15 @@
 import { afterEach, describe as suite, expect, it, vi } from 'vitest';
+import { tracked, until } from '../wait.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Controller } from '../../plugins/auto-effort/src/subagent/control.ts';
-import { register } from '../../plugins/auto-effort/hooks/auto-effort.ts';
-import { VERSION } from '../../plugins/auto-effort/src/version.ts';
-import { MAIN_REFUSED } from '../../plugins/auto-effort/src/subagent/text.ts';
+import { Controller } from '../../plugins/thinking-harder/src/subagent/control.ts';
+import { askRecords } from '../../plugins/thinking-harder/src/subagent/asks';
+import { register } from '../../plugins/thinking-harder/hooks/thinking-harder.ts';
+import { VERSION } from '../../plugins/thinking-harder/src/version.ts';
+import { MAIN_REFUSED } from '../../plugins/thinking-harder/src/subagent/text.ts';
 
 // A stand-in engine: host state that outlives a re-register, a clock the test
 // fires, and the hooks the module registers, driven the way the engine drives them.
@@ -18,6 +20,9 @@ function deferred<T>() {
   const promise = new Promise<T>((r) => (resolve = r));
   return { promise, resolve };
 }
+
+/** Pins and sessions under their bare id, every other key under its own name. */
+const stateKey = (ref: { key: string; id: string }) => (ref.key === 'pin' || ref.key === 'session' ? ref.id : `${ref.key}/${ref.id}`);
 
 type Opts = {
   /** Files the stand-in file system holds: absolute path → text. */
@@ -38,6 +43,10 @@ type Opts = {
   toolList?: () => Promise<Array<{ name: string; description: string; mcp: boolean }>>;
   /** What `$.session.send` answers; each call is kept in `sends`. Delivered by default. */
   send?: (args: any) => Promise<any>;
+  /** What `$.prompt.submit` answers from a timer; each call is kept in `prompts`. Entered by default. */
+  submit?: (args: any) => Promise<any>;
+  /** What `$.agent.list()` adds to the statuses a test set. */
+  agents?: Array<Record<string, unknown>>;
 };
 
 function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
@@ -47,6 +56,9 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
   const judgeCalls: Array<{ request: any; resolve: (value: any) => void; reject: (error: unknown) => void }> = [];
   const registered: any[] = [];
   const sends: any[] = [];
+  const prompts: any[] = [];
+  let inCall = 0;
+  let unloaded = false;
   const statuses = new Map<string, string>();
   const hooks = new Map<string, Hook>();
   const timers: Array<() => void> = [];
@@ -55,13 +67,20 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
   let keeperDeadline = false;
   const $ = {
     store: { get: async (key: string) => stored.get(key), set: async (key: string, value: unknown) => void stored.set(key, value) },
-    command: { register: async () => ({ name: 'auto-effort' }) },
+    command: { register: async () => ({ name: 'thinking-harder' }) },
     state: {
-      get: async (ref: { id: string }) => ({ value: state.get(ref.id), version: 0 }),
-      set: async (ref: { id: string }, value: unknown) => (state.set(ref.id, value), { isSet: true, version: 1 }),
+      get: async (ref: { key: string; id: string }) => ({ value: state.get(stateKey(ref)), version: state.has(stateKey(ref)) ? 1 : 0 }),
+      set: async (ref: { key: string; id: string }, value: unknown, options?: { ifVersion?: number }) => {
+        const version = state.has(stateKey(ref)) ? 1 : 0;
+        if (options?.ifVersion !== undefined && options.ifVersion !== version) return { isSet: false, version };
+        return state.set(stateKey(ref), value), { isSet: true, version: 1 };
+      },
     },
+    // As Claude Code does, a submit is refused while a tool.call hook of this plugin still runs.
+    prompt: { submit: async (args: any) => { if (inCall > 0) throw new Error('prompt.submit: called from a tool.call hook'); prompts.push(args); return opts.submit ? opts.submit(args) : { text: args.text }; } },
     // A sleep the test fires; its signal aborting rejects it and drops its timer.
     clock: {
+      after: (_ms: number, fn: () => void) => { const timer = setTimeout(() => { if (!unloaded) fn(); }, 0); return { cancel: () => clearTimeout(timer) }; },
       now: async () => 1791991231123,
       sleep: (_ms: number, options?: { signal?: AbortSignal }) =>
         keeperDeadline ? (keeperDeadline = false, new Promise<void>(() => {})) : new Promise<void>((resolve, reject) => {
@@ -75,7 +94,7 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
     },
     ui: { status: () => {}, log: (line: string) => { if (opts.uiThrows) throw new Error('no screen'); logs.push(line); } },
     ...(opts.noProcess ? {} : { process: { spawn: () => { keeperDeadline = true; return (async function* () { yield { stream: 'stdout', text: '4242\n' }; await new Promise(() => {}); return { code: 0, signal: null }; })(); }, run: opts.run ?? (async () => ({ exitCode: 0, stdout: '', stderr: '' })) } }),
-    agent: { list: async () => [...statuses].map(([id, status]) => ({ id, status, type: 'general-purpose', description: '' })) },
+    agent: { list: async () => [...statuses].map(([id, status]) => ({ id, status, type: 'general-purpose', description: '' })).concat((opts.agents ?? []) as any) },
     fs: {
       exists: async (path: string) => files.has(path) || [...files.keys()].some((file) => file.startsWith(path.replace(/\/$/, '') + '/')),
       read: async (path: string) => {
@@ -98,7 +117,7 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
     env: { get: async (name: string) => env[name] },
     session: { cwd: async () => '/proj', id: async () => 'sess1', model: async () => 'claude-opus-5-5', send: async (args: any) => (sends.push(args), opts.send ? opts.send(args) : { isDelivered: true }) },
     tool: {
-      register: async (spec: any) => (registered.push(spec), { tool: `mcp__auto-effort__${spec.name}` }),
+      register: async (spec: any) => (registered.push(spec), { tool: `mcp__thinking-harder__${spec.name}` }),
       list: opts.toolList ?? (async () => []),
     },
     model: {
@@ -159,8 +178,13 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
   /** One tool call of an agent; `result` is what the tool answers when next is called. */
   async function tool(agentId: string | undefined, name: string, input: Record<string, unknown>, result: Record<string, unknown> = { result: {}, text: '' }, signal = new AbortController().signal) {
     let called = false;
-    const out = await hooks.get('tool.call')!($, { tool: name, tool_use_id: 'u', agentId, ...input }, Object.assign(async () => ((called = true), result), { signal }));
-    return { out, called };
+    inCall += 1;
+    try {
+      const out = await hooks.get('tool.call')!($, { tool: name, tool_use_id: 'u', agentId, ...input }, Object.assign(async () => ((called = true), result), { signal }));
+      return { out, called };
+    } finally {
+      inCall -= 1;
+    }
   }
 
   const sessionStart = () => hooks.get('session.start')!($, {}, async () => ({}));
@@ -171,12 +195,12 @@ function engine(state = new Map<string, unknown>(), opts: Opts = {}) {
   const rows = async () => {
     await tick();
     await tick();
-    const text = files.get('/fixture-home/t/.local/state/auto-effort/logs/decisions.sess1.subagent.jsonl') ?? '';
+    const text = files.get('/fixture-home/t/.local/state/thinking-harder/logs/decisions.sess1.subagent.jsonl') ?? '';
     return text.split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as Record<string, any>);
   };
   const sessionEnd = async (next = async () => ({})) => { if (hooks.has('session.end')) await hooks.get('session.end')!($, {}, next); };
   const compact = (agentId: string) => hooks.get('session.compact')!($, { trigger: 'auto', messages: [], agentId }, async () => ({ messages: [] }));
-  return { $, state, stored, statuses, touch, step, mainStep, spawn, spawned, complete, tool, sessionStart, sessionEnd, compact, describeTool, fireTimers, tick, logs, timers, files, judgeCalls, registered, sends, rows };
+  return { $, state, stored, statuses, touch, step, mainStep, spawn, spawned, complete, tool, sessionStart, sessionEnd, compact, describeTool, fireTimers, tick, logs, timers, files, judgeCalls, registered, sends, prompts, rows, unload: () => { unloaded = true; } };
 }
 
 suite('agent.spawn', () => {
@@ -304,14 +328,14 @@ suite('waiting for a spawn to return', () => {
     const sent = x.step('a1', 'high', turn.signal);
     await x.tick();
     turn.abort();
-    const stillWaiting = new Promise((r) => setTimeout(() => r('still waiting'), 50));
-    expect(await Promise.race([sent, stillWaiting])).toBe('high');
+    // A wait the abort does not end never returns: the hang is the failure.
+    expect(await sent).toBe('high');
     expect(x.timers).toHaveLength(0);
     expect(x.logs).toEqual([]);
   });
 });
 
-// ---- auto-effort: definitions, steering, the judge, buttons, the log ----
+// ---- thinking-harder: definitions, steering, the judge, buttons, the log ----
 
 const OPUS = 'claude-opus-5-5';
 const USAGE = { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
@@ -357,8 +381,8 @@ suite('definition effort over the tag', () => {
     await x.step('a2', 'medium');
     await x.tick();
     await x.tick();
-    const old = x.files.get('/fixture-home/t/.local/state/auto-effort/logs/decisions.sess1.subagent.jsonl') ?? '';
-    const next = x.files.get('/fixture-home/t/.local/state/auto-effort/logs/decisions.sess2.subagent.jsonl') ?? '';
+    const old = x.files.get('/fixture-home/t/.local/state/thinking-harder/logs/decisions.sess1.subagent.jsonl') ?? '';
+    const next = x.files.get('/fixture-home/t/.local/state/thinking-harder/logs/decisions.sess2.subagent.jsonl') ?? '';
     expect(old).not.toContain('"a2"');
     expect(next).toContain('"a2"');
   });
@@ -594,7 +618,7 @@ suite('steering', () => {
       await x.tool('P1', 'Bash', { command: 'npm test' }, { result: {}, text: 'FAIL a', isError: false });
       expect(x.judgeCalls).toHaveLength(0);
       expect(await x.step('P1', 'low', undefined, OPUS)).toBe('high');
-      const { out, called } = await x.tool('P1', 'mcp__auto-effort__effort_up', {});
+      const { out, called } = await x.tool('P1', 'mcp__thinking-harder__effort_up', {});
       expect(called).toBe(false);
       expect(out.result).toContain('Not available here');
     }
@@ -655,8 +679,8 @@ suite('steering', () => {
     const mark = (x.stored.get('state') as { unsafe: Record<string, { at: string }> }).unsafe[NOVA]!;
     expect(mark).toMatchObject({ ratio: 0.04, prevPrompt: 5010, cacheRead: 200, from: 'medium', to: 'high', fails: 1 });
     expect(await x.mainStep('xhigh', 't2', NOVA)).toBe('xhigh');
-    const { out } = await x.tool('L1', 'mcp__auto-effort__effort_up', {});
-    expect(out).toEqual({ result: `Not applied: auto-effort does not change effort on ${NOVA} (unsafe): changing it rewrites this model's prompt cache, so your effort stays at high. It checks again at ${new Date(Date.parse(mark.at) + 3_600_000).toISOString()}.` });
+    const { out } = await x.tool('L1', 'mcp__thinking-harder__effort_up', {});
+    expect(out).toEqual({ result: `Not applied: Thinking Harder does not change effort on ${NOVA} (unsafe): changing it rewrites this model's prompt cache, so your effort stays at high. It checks again at ${new Date(Date.parse(mark.at) + 3_600_000).toISOString()}.` });
     expect((await x.rows()).filter((row) => row.event === 'canary')).toEqual([expect.objectContaining({ agent: 'L1', model: NOVA, from: 'medium', to: 'high', verdict: 'fail', ratio: 0.04 })]);
   });
 
@@ -787,8 +811,8 @@ suite('own test runs and the judge', () => {
   it('R-8: the tool call returns without waiting for the judge', async () => {
     const { x, run } = await withLead();
     await run('npm test', 'FAIL a');
-    const settled = await Promise.race([run('npm test', 'FAIL a').then(() => 'returned'), new Promise((r) => setTimeout(() => r('hung'), 200))]);
-    expect(settled).toBe('returned');
+    // A call that waits for the unanswered judge never returns: the hang is the failure.
+    await run('npm test', 'FAIL a');
     expect(x.judgeCalls).toHaveLength(1);
   });
 
@@ -1137,9 +1161,9 @@ suite('struggle decay', () => {
 });
 
 suite('buttons', () => {
-  const UP = 'mcp__auto-effort__effort_up';
-  const DOWN = 'mcp__auto-effort__effort_down';
-  const AUTO = 'mcp__auto-effort__effort_auto';
+  const UP = 'mcp__thinking-harder__effort_up';
+  const DOWN = 'mcp__thinking-harder__effort_down';
+  const AUTO = 'mcp__thinking-harder__effort_auto';
 
   it('R-12: session.start registers the three buttons with no parameters, effort_ask and effort_grant with theirs, and the spec descriptions', async () => {
     const x = engine();
@@ -1147,6 +1171,7 @@ suite('buttons', () => {
     expect(x.registered.filter((spec) => spec.name !== 'set_effort').map((spec) => spec.name)).toEqual(['effort_up', 'effort_down', 'effort_auto', 'effort_ask', 'effort_grant']);
     for (const name of ['effort_up', 'effort_down', 'effort_auto']) expect(x.registered.find((spec) => spec.name === name).inputSchema).toEqual({ type: 'object', properties: {} });
     const schema = (name: string) => x.registered.find((spec) => spec.name === name).inputSchema;
+    expect(x.registered.filter((spec) => spec.isDeferred === false).map((spec) => spec.name)).toEqual(['set_effort', 'effort_ask']);
     expect([schema('effort_ask').required, schema('effort_ask').properties.level.enum]).toEqual([['level', 'reason'], ['low', 'medium', 'high', 'xhigh', 'max']]);
     expect([schema('effort_grant').required, schema('effort_grant').properties.level.enum]).toEqual([['agent', 'level'], ['low', 'medium', 'high', 'xhigh', 'max', 'auto']]);
     expect(x.registered.find((spec) => spec.name === 'effort_up').description.startsWith('Raise your own reasoning effort one step for your next replies.')).toBe(true);
@@ -1203,46 +1228,229 @@ suite('buttons', () => {
     }
   });
 
-  const ASK = 'mcp__auto-effort__effort_ask';
-  const GRANT = 'mcp__auto-effort__effort_grant';
+  const ASK = 'mcp__thinking-harder__effort_ask';
+  const GRANT = 'mcp__thinking-harder__effort_grant';
 
-  it('effort_ask: a steered agent spawned by the main chat gets the message to send itself; nothing is sent, its level is unchanged and the ask is logged', async () => {
+  const BARS: Record<string, string> = { low: '▁', medium: '▁▂', high: '▁▂▄', xhigh: '▁▂▄▆' };
+  const askText = (who: string, from: string, asked: string, id: string, reason: string) =>
+    `🧠 Your sub-agent ${who} asks to think harder\n\n   ${BARS[from]} ${from}  →  ${BARS[asked]} ${asked}\n   “${reason}”\n\n   Grant: call mcp__thinking-harder__effort_grant({"agent":"${id}","level":"${asked}"}), loading that tool first if it is not loaded\n   Leave: do not answer, and it stays at ${from}`;
+  const ASKED = (level: string) => `Asked: your request goes to the loop that spawned you. Your effort stays at ${level} until it answers; keep working.`;
+  /** The ask's delivery runs after its call: waits for the sent messages. */
+  const sent = (x: ReturnType<typeof engine>, n: number) => until(() => expect(x.sends.length + x.prompts.length).toBe(n));
+
+  it('effort_ask: one call reaches the main chat once as this plugin\'s prompt, entering a running turn; the level is unchanged and the ask is recorded', async () => {
     const { x } = await withLead();
     await x.sessionStart();
     const ask = await x.tool('L1', ASK, { level: 'high', reason: 'the schema change is risky' });
-    expect(ask.called).toBe(false);
-    expect(ask.out.result).toBe('Your ask is ready, and you send it: a plugin cannot message the main conversation. Call your SendMessage tool now with to "main" and, as the whole message, the one line below, word for word from "auto-effort:" to its end:\nauto-effort: your sub-agent lead (agent id L1) runs at medium reasoning effort and asks for high. To grant it, call mcp__auto-effort__effort_grant({"agent":"L1","level":"high"}); not answering leaves it at medium. Its reason: the schema change is risky\nThat line is all you send. Your effort stays at medium until your parent answers; keep working. Without a SendMessage tool, carry on at medium.');
-    expect(x.sends).toEqual([]);
+    expect(ask).toEqual({ called: false, out: { result: ASKED('medium') } });
+    await sent(x, 1);
+    expect(x.prompts).toEqual([{ text: askText('lead', 'medium', 'high', 'L1', 'the schema change is risky'), wait: false }]);
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('medium');
-    expect((await x.tool('L1', ASK, { level: 'high', reason: 'again' })).out.result).toContain('You already asked for high');
-    expect(x.sends).toEqual([]);
+    expect((await x.tool('L1', ASK, { level: 'high', reason: 'again' })).out.result).toBe('You already asked for high and your parent has not answered; nothing was sent. Your effort stays at medium; keep working.');
+    expect([x.prompts.length, x.sends]).toEqual([1, []]);
+    expect(askRecords()).toMatchObject([{ agentId: 'L1', type: 'lead', name: null, from: 'medium', asked: 'high', reason: 'the schema change is risky', state: 'waiting' }]);
     const rows = await x.rows();
-    expect(rows.filter((row) => row.event === 'ask').map(({ ts, ...row }) => row)).toEqual([{ version: VERSION, event: 'ask', agent: 'L1', type: 'lead', from: 'medium', asked: 'high', parent: 'main' }]);
+    expect(rows.filter((row) => String(row.event).startsWith('ask')).map(({ ts, version, ...row }) => row)).toEqual([
+      { event: 'ask', agent: 'L1', type: 'lead', from: 'medium', asked: 'high', parent: 'main' },
+      { event: 'ask-sent', agent: 'L1', type: 'lead', asked: 'high', parent: 'main' },
+      { event: 'ask-refused', agent: 'L1', type: 'lead', asked: 'high', level: 'medium', why: 'open' },
+    ]);
     expect(JSON.stringify(rows)).not.toContain('schema change');
   });
 
-  it("effort_ask: a steered child of an agent goes to that agent's id, named by the name it was spawned under", async () => {
+  it("effort_ask: a child of an agent goes to that agent's inbox, named by the name it was spawned under", async () => {
     const x = engine(new Map(), { files: LEAD });
-    await x.spawned('Build X.', 'L2', { subagentType: 'lead', parentAgentId: 'P7', name: 'builder-2' });
+    await x.spawned('Build X.', 'L2', { subagentType: 'lead', parentAgentId: 'P7', name: 'builder-2', description: 'Build the parser' });
     await x.sessionStart();
-    await x.tool('L2', ASK, { level: 'xhigh', reason: 'stuck' });
-    expect(x.sends).toEqual([{ to: { agentId: 'P7' }, text: 'auto-effort: your sub-agent lead "builder-2" (agent id L2) runs at medium reasoning effort and asks for xhigh. To grant it, call mcp__auto-effort__effort_grant({"agent":"L2","level":"xhigh"}); not answering leaves it at medium. Its reason: stuck' }]);
+    expect((await x.tool('L2', ASK, { level: 'xhigh', reason: 'stuck' })).out.result).toBe(ASKED('medium'));
+    await sent(x, 1);
+    expect(x.sends).toEqual([{ to: { agentId: 'P7' }, text: askText('lead "builder-2" (Build the parser)', 'medium', 'xhigh', 'L2', 'stuck') }]);
+    expect(x.prompts).toEqual([]);
   });
 
-  it('effort_ask: refused, sent nothing: the main chat, an unsteered agent, a bad input; delivery failing is an error row', async () => {
-    const x = engine(new Map(), { files: LEAD, send: async () => ({ isDelivered: false, reason: 'no such agent' }) });
-    await x.spawned('Build X.', 'L1', { subagentType: 'lead', parentAgentId: 'P1' });
+  it('effort_ask: an agent that never opted in asks, is granted and holds the level; its own buttons still refuse it', async () => {
+    const x = engine();
+    await x.spawned('Map X.', 'G1', { subagentType: 'general-purpose' });
     await x.sessionStart();
+    expect(await x.step('G1', 'low', undefined, OPUS)).toBe('low');
+    expect((await x.tool('G1', ASK, { level: 'xhigh', reason: 'stuck' })).out.result).toBe(ASKED('low'));
+    await sent(x, 1);
+    expect(x.prompts).toEqual([{ text: askText('general-purpose', 'low', 'xhigh', 'G1', 'stuck'), wait: false }]);
+    expect((await x.tool('G1', UP, {})).out.result).toContain('Not available here');
+    expect(await x.step('G1', 'low', undefined, OPUS)).toBe('low');
+    await x.tool(undefined, GRANT, { agent: 'G1', level: 'xhigh' });
+    expect(await x.step('G1', 'low', undefined, OPUS)).toBe('xhigh');
+    expect(askRecords()).toMatchObject([{ agentId: 'G1', state: 'granted', granted: 'xhigh' }]);
+  });
+
+  it('effort_ask: an ask ends closed when its agent finishes or its parent answers auto', async () => {
+    const x = engine();
+    for (const id of ['G1', 'G2']) await x.spawned('[effort: low] Map X.', id, { subagentType: 'general-purpose' });
+    await x.sessionStart();
+    for (const id of ['G1', 'G2']) await x.tool(id, ASK, { level: 'high', reason: 'stuck' });
+    expect(askRecords().map((r) => r.state)).toEqual(['waiting', 'waiting']);
+    await x.complete('G1');
+    await x.tool(undefined, GRANT, { agent: 'G2', level: 'auto' });
+    expect(askRecords().map((r) => [r.agentId, r.state, r.granted])).toEqual([['G1', 'closed', null], ['G2', 'closed', null]]);
+  });
+
+  it('effort_ask: refused, sent nothing: the main chat, an agent whose requests carry no level, one on a model the setting leaves out, a bad input', async () => {
+    const x = engine(new Map(), { files: LEAD });
+    await x.spawned('Build X.', 'L1', { subagentType: 'lead' });
+    await x.spawned('Build Y.', 'N1', { subagentType: 'general-purpose' });
+    await x.spawned('Build Z.', 'H1', { subagentType: 'general-purpose' });
+    await x.sessionStart();
+    await x.step('N1', undefined, undefined, 'claude-plain-1');
+    await x.step('H1', 'high', undefined, 'claude-haiku-5-5');
     expect((await x.tool(undefined, ASK, { level: 'high', reason: 'r' })).out.result).toBe('Not available here: effort_ask asks the loop that spawned a sub-agent, and the main chat has none; no tool here sets its effort, the user sets it with /effort. Nothing was sent.');
-    expect((await x.tool('stranger', ASK, { level: 'high', reason: 'r' })).out.result).toBe("Not available here: this agent's effort is not live-controlled (its definition does not turn on effortControl), so there is no level to ask for. Nothing was sent.");
+    expect((await x.tool('N1', ASK, { level: 'high', reason: 'r' })).out.result).toBe('Nothing was sent: none of your requests so far carried an effort level this plugin can change (your model may take none), so a grant would change nothing. Keep working.');
+    expect((await x.tool('H1', ASK, { level: 'max', reason: 'r' })).out.result).toBe('Nothing was sent: you run on claude-haiku-5-5, which the thinking-harder models setting leaves out (no subagent: entry names it), so no grant could change your effort. Keep working.');
     for (const input of [{ level: 'huge', reason: 'r' }, { level: 'high', reason: ' ' }, { level: 'high', reason: 'two\nlines' }, { level: 'high' }]) {
       expect((await x.tool('L1', ASK, input)).out.result, JSON.stringify(input)).toBe('Nothing was sent: level must be one of low, medium, high, xhigh or max, and reason one non-empty line.');
     }
-    expect(x.sends).toEqual([]);
-    expect((await x.tool('L1', ASK, { level: 'high', reason: 'r' })).out.result).toBe('The ask could not be delivered (no such agent); nothing changed, and your effort stays at medium.');
-    expect(x.logs).toContain('delivering L1\'s effort_ask to P1 failed: no such agent; nothing changed');
-    expect((await x.tool('L1', ASK, { level: 'high', reason: 'r' })).out.result).toContain('could not be delivered');
-    expect(x.sends).toHaveLength(2);
+    expect([x.sends, x.prompts, askRecords()]).toEqual([[], [], []]);
+    expect((await x.rows()).filter((row) => row.event === 'ask-refused').map((row) => [row.agent, row.why, row.model])).toEqual([['main', 'main', undefined], ['N1', 'no-level', undefined], ['H1', 'model', 'claude-haiku-5-5']]);
+  });
+
+  it('effort_ask: a delivery that fails stays waiting and hands the agent the line to send itself, with nothing on screen; its grant still counts', async () => {
+    const cases: Array<[string, Opts, Record<string, unknown>]> = [
+      ['P1', { send: async () => ({ isDelivered: false, reason: 'no such agent' }) }, { parentAgentId: 'P1' }],
+      ['main', { submit: async () => ({ drop: 'no such agent' }) }, {}],
+      ['main', { submit: async () => { throw new Error('no such agent'); } }, {}],
+    ];
+    for (const [to, opts, extra] of cases) {
+      const x = engine(new Map(), { files: LEAD, ...opts });
+      await x.spawned('Build X.', 'L1', { subagentType: 'lead', ...extra });
+      await x.sessionStart();
+      expect((await x.tool('L1', ASK, { level: 'high', reason: 'r' })).out.result).toBe(ASKED('medium'));
+      await sent(x, 1);
+      await x.tick();
+      expect((await x.tool('L1', 'Read', { file_path: '/proj/a' })).out.context).toEqual([
+        `thinking-harder: your effort_ask could not be delivered for you (no such agent). If you have a SendMessage tool, call it once with to "${to}" and, as the whole message, the text below. Without one your parent was not told, and nothing will change. Either way your effort stays at medium; keep working.\n${askText('lead', 'medium', 'high', 'L1', 'r')}`,
+      ]);
+      expect((await x.tool('L1', 'Read', { file_path: '/proj/a' })).out.context).toBeUndefined();
+      expect(askRecords().map((r) => r.state)).toEqual(['waiting']);
+      expect(x.logs).toEqual([]);
+      expect((await x.rows()).filter((row) => row.event === 'ask-failed').map((row) => [row.asked, row.error])).toEqual([['high', 'no such agent']]);
+      await x.tool(to === 'main' ? undefined : to, GRANT, { agent: 'L1', level: 'high' });
+      expect(askRecords().map((r) => r.state)).toEqual(['granted']);
+    }
+  });
+
+  it('effort_ask: while Claude Code holds a tool.call hook of the plugin the delivery waits, then goes once', async () => {
+    let holding = true;
+    const tries: unknown[] = [];
+    const x = engine(new Map(), { files: LEAD, submit: async (args) => { tries.push(args); if (holding) throw new Error('prompt.submit: called from a tool.call hook, it would wait on the turn this hook is holding'); return { text: args.text }; } });
+    await x.spawned('Build X.', 'L1', { subagentType: 'lead' });
+    await x.sessionStart();
+    await x.tool('L1', ASK, { level: 'high', reason: 'r' });
+    await until(() => expect(tries.length).toBeGreaterThan(1));
+    holding = false;
+    await until(async () => expect((await x.rows()).filter((row) => row.event === 'ask-sent')).toHaveLength(1));
+    const settled = tries.length;
+    await x.tick();
+    await x.tick();
+    expect(tries).toHaveLength(settled);
+    expect((await x.tool('L1', 'Read', { file_path: '/proj/a' })).out.context).toBeUndefined();
+  });
+
+  it('a plugin reload between an ask and its delivery: the next copy sends it, once', async () => {
+    const agents = [{ id: 'G1', status: 'running', type: 'general-purpose', description: 'Map the callers' }];
+    const first = engine(new Map(), { agents });
+    await first.spawned('[effort: low] Map X.', 'G1', { subagentType: 'general-purpose' });
+    await first.sessionStart();
+    await first.tool('G1', ASK, { level: 'high', reason: 'stuck' });
+    first.unload();
+    const second = engine(first.state, { agents });
+    await second.sessionStart();
+    await sent(second, 1);
+    expect(second.prompts).toEqual([{ text: askText('general-purpose (Map the callers)', 'low', 'high', 'G1', 'stuck'), wait: false }]);
+    await second.tick();
+    const third = engine(second.state, { agents });
+    await third.sessionStart();
+    await third.step('G1', 'low', undefined, OPUS);
+    await third.tick();
+    await third.tick();
+    expect([first.prompts, third.prompts]).toEqual([[], []]);
+  });
+
+  it('a plugin reload keeps an open ask, is not told it twice, and grants it; a granted level survives the next one', async () => {
+    const agents = [{ id: 'G1', status: 'running', type: 'general-purpose', description: '' }];
+    const first = engine(new Map(), { agents });
+    await first.spawned('Map X.', 'G1', { subagentType: 'general-purpose', name: 'mapper' });
+    await first.sessionStart();
+    expect(await first.step('G1', 'low', undefined, OPUS)).toBe('low');
+    await first.tool('G1', ASK, { level: 'high', reason: 'stuck' });
+    await sent(first, 1);
+    const second = engine(first.state, { agents });
+    expect(askRecords()).toEqual([]);
+    await second.sessionStart();
+    expect(askRecords()).toMatchObject([{ agentId: 'G1', name: 'mapper', asked: 'high', state: 'waiting' }]);
+    expect(second.prompts).toEqual([]);
+    expect((await second.tool(undefined, GRANT, { agent: 'mapper', level: 'high' })).out.result).toBe("G1's effort is now high; it holds until you grant another level or auto. The agent reads the change on its next tool result.");
+    expect(askRecords()).toMatchObject([{ agentId: 'G1', state: 'granted' }]);
+    expect(await second.step('G1', 'low', undefined, OPUS)).toBe('high');
+    await second.tick();
+    const third = engine(second.state, { agents });
+    await third.sessionStart();
+    expect(await third.step('G1', 'low', undefined, OPUS)).toBe('high');
+    await third.tool(undefined, GRANT, { agent: 'G1', level: 'auto' });
+    expect(await third.step('G1', 'medium', undefined, OPUS)).toBe('low');
+    await third.complete('G1');
+    await third.tick();
+    const ended = engine(third.state, { agents: [{ ...agents[0]!, status: 'completed' }] });
+    await ended.sessionStart();
+    expect((await ended.tool(undefined, GRANT, { agent: 'G1', level: 'high' })).out.result).toContain('no sub-agent G1 of yours is running');
+  });
+
+  it('an agent spawned before the plugin loaded is taken up from the agent list: it asks its parent there', async () => {
+    const x = engine(new Map(), { agents: [{ id: 'G5', status: 'running', type: 'general-purpose', description: '', parentId: 'P3' }] });
+    await x.sessionStart();
+    expect(await x.step('G5', 'medium', undefined, OPUS)).toBe('medium');
+    expect((await x.tool('G5', ASK, { level: 'high', reason: 'stuck' })).out.result).toBe(ASKED('medium'));
+    await sent(x, 1);
+    expect(x.sends.map((sent) => sent.to)).toEqual([{ agentId: 'P3' }]);
+  });
+
+  it('an agent resumed again after each finish still asks its parent', async () => {
+    const x = engine(new Map());
+    await x.sessionStart();
+    for (const reason of ['first run', 'second run']) {
+      x.statuses.set('G5', 'running');
+      await x.step('G5', 'medium', undefined, OPUS);
+      expect((await x.tool('G5', ASK, { level: 'high', reason })).out.result).toBe(ASKED('medium'));
+      x.statuses.set('G5', 'completed');
+      await x.complete('G5');
+    }
+  });
+
+  it('a grant that is the first call after a plugin reload is kept as granted, for its row', async () => {
+    const agents = [{ id: 'G1', status: 'running', type: 'general-purpose', description: '' }];
+    const first = engine(new Map(), { agents });
+    await first.spawned('[effort: low] Map X.', 'G1', { subagentType: 'general-purpose' });
+    await first.tick();
+    const second = engine(first.state, { agents });
+    await second.sessionStart();
+    await second.tool(undefined, GRANT, { agent: 'G1', level: 'high' });
+    expect(second.state.get(stateKey({ key: 'call', id: 'u' }))).toMatchObject({ kind: 'grant', from: 'low', to: 'high', refused: null });
+  });
+
+  it('a take-up that fails is tried again at the agent\'s next request, and a kept state that failed to write at its next step', async () => {
+    const x = engine(new Map(), { agents: [{ id: 'G5', status: 'running', type: 'general-purpose', description: '' }] });
+    await x.sessionStart();
+    const { get, set } = x.$.state;
+    x.$.state.get = async (ref: any) => { if (ref.key === 'loop') throw new Error('state busy'); return get(ref); };
+    await x.step('G5', 'medium', undefined, OPUS);
+    x.$.state.get = get;
+    x.$.state.set = async (ref: any, ...rest: any[]) => { if (ref.key === 'loop') throw new Error('state busy'); return (set as any)(ref, ...rest); };
+    await x.step('G5', 'medium', undefined, OPUS);
+    expect((await x.tool('G5', ASK, { level: 'high', reason: 'stuck' })).out.result).toBe(ASKED('medium'));
+    await x.tick();
+    expect(x.state.has(stateKey({ key: 'loop', id: 'G5' }))).toBe(false);
+    x.$.state.set = set;
+    await x.step('G5', 'medium', undefined, OPUS);
+    await x.tick();
+    expect(x.state.get(stateKey({ key: 'loop', id: 'G5' }))).toEqual({ type: 'general-purpose', spawner: 'main', name: null, start: 'medium', held: null, sent: 'medium' });
   });
 
   it('effort_ask: with no effort_grant registered nothing is sent and nothing opens', async () => {
@@ -1267,7 +1475,7 @@ suite('buttons', () => {
     expect(grant.out.result).toBe("L1's effort is now xhigh (its range medium..xhigh); it holds until the agent calls effort_auto or you grant auto. The agent reads the change on its next tool result.");
     expect(await x.step('L1', 'low', undefined, OPUS)).toBe('xhigh');
     const next = await x.tool('L1', 'Read', { file_path: '/proj/a' });
-    expect(next.out.context).toEqual(['auto-effort: your reasoning effort is now xhigh — your parent set it; it holds until you call effort_auto.']);
+    expect(next.out.context).toEqual(['thinking-harder: your reasoning effort is now xhigh — your parent set it; it holds until you call effort_auto.']);
     expect((await x.tool(undefined, GRANT, { agent: 'L1', level: 'max' })).out.result).toBe("Nothing changed: max is outside L1's range medium..xhigh.");
     expect((await x.tool(undefined, GRANT, { agent: 'L1', level: 'loud' })).out.result).toBe("Nothing changed: agent must be a sub-agent's id or name, and level one of low, medium, high, xhigh, max or auto.");
     const rows = await x.rows();
@@ -1300,8 +1508,8 @@ suite('buttons', () => {
     expect(grant.called).toBe(false);
     expect(grant.out.result).toBe("V1's effort is now medium; it holds until you grant another level or auto. The agent reads the change on its next tool result.");
     expect(await x.step('V1', 'xhigh', undefined, OPUS)).toBe('medium');
-    expect((await x.tool('V1', 'Bash', { command: 'npm test' }, { result: {}, text: 'FAIL a', isError: false })).out.context).toEqual(['auto-effort: your reasoning effort is now medium — your parent set it; it holds until your parent changes it.']);
-    expect((await x.tool('V1', 'mcp__auto-effort__effort_up', {})).out.result).toBe("Not available here: this agent's effort is not live-controlled (its definition does not turn on effortControl). Nothing changed.");
+    expect((await x.tool('V1', 'Bash', { command: 'npm test' }, { result: {}, text: 'FAIL a', isError: false })).out.context).toEqual(['thinking-harder: your reasoning effort is now medium — your parent set it; it holds until your parent changes it.']);
+    expect((await x.tool('V1', 'mcp__thinking-harder__effort_up', {})).out.result).toBe("Not available here: this agent's effort is not live-controlled (its definition does not turn on effortControl). Nothing changed.");
     for (let i = 0; i < 10; i++) expect(await x.step('V1', 'xhigh', undefined, OPUS)).toBe('medium');
     expect((await x.tool(undefined, GRANT, { agent: 'U1', level: 'max' })).out.result).toBe("U1's effort is now max; it holds until you grant another level or auto. The agent reads the change on its next tool result.");
     expect(await x.step('U1', 'medium', undefined, OPUS)).toBe('max');
@@ -1346,7 +1554,7 @@ suite('buttons', () => {
     expect((await x.rows()).filter((row) => row.event === 'canary')).toEqual([expect.objectContaining({ agent: 'V1', model: NOVA, from: 'xhigh', to: 'medium', verdict: 'fail', ratio: 0.04 })]);
     const mark = (x.stored.get('state') as { unsafe: Record<string, { at: string; from: string; to: string }> }).unsafe[NOVA]!;
     expect([mark.from, mark.to]).toEqual(['xhigh', 'medium']);
-    expect((await x.tool(undefined, GRANT, { agent: 'V1', level: 'high' })).out.result).toBe(`Not applied: auto-effort does not change effort on ${NOVA} (unsafe): changing it rewrites this model's prompt cache, so V1's effort stays at medium. It checks again at ${new Date(Date.parse(mark.at) + 3_600_000).toISOString()}.`);
+    expect((await x.tool(undefined, GRANT, { agent: 'V1', level: 'high' })).out.result).toBe(`Not applied: Thinking Harder does not change effort on ${NOVA} (unsafe): changing it rewrites this model's prompt cache, so V1's effort stays at medium. It checks again at ${new Date(Date.parse(mark.at) + 3_600_000).toISOString()}.`);
   });
 
   // The plugin log rows a stand-in append command received: a warning the log holds stays off the screen.
@@ -1365,7 +1573,7 @@ suite('buttons', () => {
     await x.sessionStart();
     const { out } = await x.tool(undefined, UP, {});
     expect(out.result).toContain('the user sets it with /effort');
-    await vi.waitFor(() => expect(log.warnings()).toContain("auto-effort: listing the session's tools failed: list denied; the main chat's refusal names /effort"));
+    await until(() => expect(log.warnings()).toContain("thinking-harder: listing the session's tools failed: list denied; the main chat's refusal names /effort"));
     expect(x.logs.some((line) => line.includes("listing the session's tools failed: list denied; the main chat's refusal names /effort"))).toBe(false);
   });
 
@@ -1378,7 +1586,7 @@ suite('buttons', () => {
     x.fireTimers();
     const { out } = await pending;
     expect(out.result).toContain('the user sets it with /effort');
-    await vi.waitFor(() => expect(log.warnings()).toContain("auto-effort: the session's tool list did not answer within 2000 ms; the main chat's refusal names /effort"));
+    await until(() => expect(log.warnings()).toContain("thinking-harder: the session's tool list did not answer within 2000 ms; the main chat's refusal names /effort"));
     expect(x.logs.some((line) => line.includes("the session's tool list did not answer within 2000 ms; the main chat's refusal names /effort"))).toBe(false);
   });
 
@@ -1391,7 +1599,7 @@ suite('buttons', () => {
     await x.sessionStart();
     const { out } = await x.tool(undefined, UP, {});
     expect(out.result).toBe(MAIN_REFUSED(undefined));
-    await vi.waitFor(() => expect(log.warnings()).toContain("auto-effort: listing the session's tools failed: no clock; the main chat's refusal names /effort"));
+    await until(() => expect(log.warnings()).toContain("thinking-harder: listing the session's tools failed: no clock; the main chat's refusal names /effort"));
     expect(x.logs.some((line) => line.includes("listing the session's tools failed: no clock; the main chat's refusal names /effort"))).toBe(false);
   });
 
@@ -1444,7 +1652,7 @@ suite('announcing a change', () => {
     await failTwice();
     await answer('80 - same failure after the fix');
     const first = await x.tool('L1', 'Bash', { command: 'ls' }, { result: {}, text: 'a b', context: ['earlier'] });
-    expect(first.out.context).toEqual(['earlier', 'auto-effort: your reasoning effort is now high — judge: same failure after the fix.']);
+    expect(first.out.context).toEqual(['earlier', 'thinking-harder: your reasoning effort is now high — judge: same failure after the fix.']);
     const second = await x.tool('L1', 'Bash', { command: 'ls' }, { result: {}, text: 'a b' });
     expect(second.out.context).toBeUndefined();
   });
@@ -1452,9 +1660,9 @@ suite('announcing a change', () => {
   it('a mechanical raise is told in the same tool result that caused it', async () => {
     const { x, run } = await withLead(LEAD, { judge: false });
     const first = await run('npm test', 'FAIL a');
-    expect(first.out.context).toEqual(['auto-effort: your reasoning effort is now high — a failing test run.']);
+    expect(first.out.context).toEqual(['thinking-harder: your reasoning effort is now high — a failing test run.']);
     const second = await run('npm test', 'FAIL a');
-    expect(second.out.context).toEqual(['auto-effort: your reasoning effort is now xhigh — 2nd failing test run in a row.']);
+    expect(second.out.context).toEqual(['thinking-harder: your reasoning effort is now xhigh — 2nd failing test run in a row.']);
   });
 
   it('a deny carries nothing and the line waits for the next result', async () => {
@@ -1522,7 +1730,7 @@ suite('the decision log', () => {
   });
 
   it('R-16: the decision log lives in the plugin log directory, and no option or variable moves it', async () => {
-    const env = { AUTO_EFFORT_LOG_FILE: '/elsewhere/env.jsonl' };
+    const env = { THINKING_HARDER_LOG_FILE: '/elsewhere/env.jsonl' };
     const set = engine(new Map(), { files: LEAD, env: { ...env, PLUGIN_LOG_DIR: '/plog' }, options: { logFile: '/elsewhere/option.jsonl' } });
     const unset = engine(new Map(), { files: LEAD, env, options: { logFile: '/elsewhere/option.jsonl' } });
     for (const x of [set, unset]) {
@@ -1532,8 +1740,8 @@ suite('the decision log', () => {
       await x.tick();
     }
     const decisions = (x: ReturnType<typeof engine>) => [...x.files.keys()].filter((path) => path.endsWith('.subagent.jsonl'));
-    expect(decisions(set)).toEqual(['/plog/auto-effort/decisions.sess1.subagent.jsonl']);
-    expect(decisions(unset)).toEqual(['/fixture-home/t/.local/state/auto-effort/logs/decisions.sess1.subagent.jsonl']);
+    expect(decisions(set)).toEqual(['/plog/thinking-harder/decisions.sess1.subagent.jsonl']);
+    expect(decisions(unset)).toEqual(['/fixture-home/t/.local/state/thinking-harder/logs/decisions.sess1.subagent.jsonl']);
   });
 
   it('option errors are reported once at the first hook, and the defaults apply', async () => {
@@ -1638,11 +1846,13 @@ suite('plugin log adapter', () => {
   const exec = promisify(execFile);
   const dirs: string[] = [];
   const fresh = async () => { const dir = await mkdtemp(join(tmpdir(), 'effort-plugin-log-')); dirs.push(dir); return dir; };
-  afterEach(async () => { vi.restoreAllMocks(); await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
-  const realRun: NonNullable<Opts['run']> = async (argv, init) => {
-    try { const result = await exec('/bin/sh', argv.slice(1), { timeout: init?.timeoutMs }); return { exitCode: 0, ...result }; }
+  afterEach(async () => { vi.restoreAllMocks(); await real.idle(); await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
+  // No process timeout: the plugin's bounds a healthy host's run, and a loaded one would kill it here.
+  const real = tracked<Parameters<NonNullable<Opts['run']>>, Awaited<ReturnType<NonNullable<Opts['run']>>>>(async (argv) => {
+    try { const result = await exec('/bin/sh', argv.slice(1)); return { exitCode: 0, ...result }; }
     catch (error: any) { return { exitCode: error.code ?? 1, stdout: error.stdout ?? '', stderr: error.stderr ?? String(error) }; }
-  };
+  });
+  const realRun: NonNullable<Opts['run']> = real.run;
   const readRows = async (dir: string, file: string) => {
     let text: string;
     try { text = await readFile(join(dir, file), 'utf8'); }
@@ -1653,8 +1863,8 @@ suite('plugin log adapter', () => {
   it('screen policy: a recoverable warning stays off screen with an active log', async () => {
     const dir = await fresh();
     const x = engine(new Map(), { env: { PLUGIN_LOG_DIR: dir }, run: realRun, options: {}, toolList: async () => { throw new Error('list denied'); } });
-    await x.sessionStart(); await x.tool(undefined, 'mcp__auto-effort__effort_up', {}); await x.sessionEnd();
-    expect(await readRows(join(dir, 'auto-effort'), 'warnings.jsonl')).toContainEqual(expect.objectContaining({ event: 'tool-list-failed' }));
+    await x.sessionStart(); await x.tool(undefined, 'mcp__thinking-harder__effort_up', {}); await x.sessionEnd();
+    expect(await readRows(join(dir, 'thinking-harder'), 'warnings.jsonl')).toContainEqual(expect.objectContaining({ event: 'tool-list-failed' }));
     expect(x.logs).toEqual([]);
   });
 
@@ -1676,7 +1886,7 @@ suite('plugin log adapter', () => {
     x.$.tool.register = async () => { throw new Error('registration denied'); };
     await x.sessionStart(); await x.sessionEnd();
     expect(x.logs.filter((line) => line.includes('registration denied'))).toHaveLength(6);
-    expect(await readRows(join(dir, 'auto-effort'), 'errors.jsonl')).toEqual([
+    expect(await readRows(join(dir, 'thinking-harder'), 'errors.jsonl')).toEqual([
       expect.objectContaining({ event: 'tool-register-failed', level: 'error', msg: expect.stringContaining('set_effort') }),
       expect.objectContaining({ event: 'tool-register-failed', level: 'error', msg: expect.stringContaining('effort_up') }),
       expect.objectContaining({ event: 'tool-register-failed', level: 'error', msg: expect.stringContaining('effort_down') }),
@@ -1692,16 +1902,16 @@ suite('plugin log adapter', () => {
     await x.sessionStart(); await x.sessionStart();
     await x.spawned('Build X.', 'L1', { subagentType: 'lead' });
     expect(await x.mainStep('medium')).toBe('medium');
-    expect((await x.tool(undefined, 'mcp__auto-effort__effort_up', {})).out.result).toContain('the user sets it with /effort');
+    expect((await x.tool(undefined, 'mcp__thinking-harder__effort_up', {})).out.result).toContain('the user sets it with /effort');
     vi.spyOn(Controller.prototype, 'onButton').mockImplementation(() => { throw new Error('unknown level'); });
-    const result = await x.tool('L1', 'mcp__auto-effort__effort_up', {});
+    const result = await x.tool('L1', 'mcp__thinking-harder__effort_up', {});
     expect(result.out.result).toBe('Nothing changed: unknown level');
     expect(result.called).toBe(false);
     await x.sessionEnd();
-    const target = source === 'PLUGIN_LOG_DIR' ? join(dir, 'levels/auto-effort') : join(dir, '.local/state/auto-effort/logs');
-    expect(await readRows(target, 'errors.jsonl')).toEqual([expect.objectContaining({ ts: '2026-10-14T15:20:31.123Z', plugin: 'auto-effort', level: 'error', event: 'answer-tool-failed', where: 'hooks/auto-effort.ts#answerButton', session: 'sess1' })]);
-    expect(await readRows(target, 'warnings.jsonl')).toContainEqual(expect.objectContaining({ level: 'warning', event: 'tool-list-failed', where: 'hooks/auto-effort.ts#mainEffortTool' }));
-    expect(x.logs).toContain('answering mcp__auto-effort__effort_up failed: unknown level; nothing changed');
+    const target = source === 'PLUGIN_LOG_DIR' ? join(dir, 'levels/thinking-harder') : join(dir, '.local/state/thinking-harder/logs');
+    expect(await readRows(target, 'errors.jsonl')).toEqual([expect.objectContaining({ ts: '2026-10-14T15:20:31.123Z', plugin: 'thinking-harder', level: 'error', event: 'answer-tool-failed', where: 'hooks/thinking-harder.ts#answerButton', session: 'sess1' })]);
+    expect(await readRows(target, 'warnings.jsonl')).toContainEqual(expect.objectContaining({ level: 'warning', event: 'tool-list-failed', where: 'hooks/thinking-harder.ts#mainEffortTool' }));
+    expect(x.logs).toContain('answering mcp__thinking-harder__effort_up failed: unknown level; nothing changed');
   });
 
   it.each([
@@ -1714,10 +1924,10 @@ suite('plugin log adapter', () => {
     x.$.ui.log = () => { throw new Error('screen offline'); };
     if (event === 'answer-tool-failed') vi.spyOn(Controller.prototype, 'onButton').mockImplementation(() => { throw new Error(cause); });
     else x.$.state.get = async () => { throw new Error(cause); };
-    await expect(event === 'answer-tool-failed' ? x.tool('L1', 'mcp__auto-effort__effort_up', {}) : x.step('unknown', 'medium')).rejects.toThrow('screen offline');
+    await expect(event === 'answer-tool-failed' ? x.tool('L1', 'mcp__thinking-harder__effort_up', {}) : x.step('unknown', 'medium')).rejects.toThrow('screen offline');
     await x.sessionEnd();
-    expect(await readRows(join(dir, 'auto-effort'), file)).toContainEqual(expect.objectContaining({
-      plugin: 'auto-effort', level, event, where: `hooks/auto-effort.ts#${component}`, session: 'sess1', msg: expect.stringContaining(cause),
+    expect(await readRows(join(dir, 'thinking-harder'), file)).toContainEqual(expect.objectContaining({
+      plugin: 'thinking-harder', level, event, where: `hooks/thinking-harder.ts#${component}`, session: 'sess1', msg: expect.stringContaining(cause),
     }));
   });
 
@@ -1725,22 +1935,22 @@ suite('plugin log adapter', () => {
     const dir = await fresh();
     let broken = true;
     // The session start's retention runs apart from the plugin log, so its own failure counts in no streak.
-    const x = engine(undefined, { env: { PLUGIN_LOG_DIR: dir }, options: {}, files: LEAD, run: async (argv, init) => { if (broken && argv[3] !== 'retention') throw new Error('spawn denied'); return realRun(argv, init); } });
+    const x = engine(undefined, { env: { PLUGIN_LOG_DIR: dir }, options: {}, files: LEAD, run: async (argv, init) => { if (broken && argv[3] !== 'retention' && argv[3] !== 'rename') throw new Error('spawn denied'); return realRun(argv, init); } });
     await x.sessionStart(); await x.sessionEnd();
     vi.spyOn(Controller.prototype, 'onButton').mockImplementation(() => { throw new Error('unknown level'); });
     await x.spawned('Build X.', 'L1', { subagentType: 'lead' });
-    await x.tool('L1', 'mcp__auto-effort__effort_up', {}); await x.sessionEnd();
+    await x.tool('L1', 'mcp__thinking-harder__effort_up', {}); await x.sessionEnd();
     const notices = () => x.logs.filter((line) => line.includes('plugin log'));
     // The line comes at the third failed flush in a row.
     expect(notices()).toEqual([]);
-    await x.tool('L1', 'mcp__auto-effort__effort_up', {}); await x.sessionEnd();
-    expect(notices()).toHaveLength(1); expect(notices()[0]).toContain(join(dir, 'auto-effort')); expect(notices()[0]).toContain('spawn denied');
+    await x.tool('L1', 'mcp__thinking-harder__effort_up', {}); await x.sessionEnd();
+    expect(notices()).toHaveLength(1); expect(notices()[0]).toContain(join(dir, 'thinking-harder')); expect(notices()[0]).toContain('spawn denied');
     broken = false;
-    await x.tool('L1', 'mcp__auto-effort__effort_up', {}); await x.sessionEnd();
+    await x.tool('L1', 'mcp__thinking-harder__effort_up', {}); await x.sessionEnd();
     // The row the outage held is written with the next one: a failed write loses nothing.
-    expect(await readRows(join(dir, 'auto-effort'), 'errors.jsonl')).toHaveLength(3);
+    expect(await readRows(join(dir, 'thinking-harder'), 'errors.jsonl')).toHaveLength(3);
     broken = true;
-    for (let flush = 0; flush < 3; flush += 1) { await x.tool('L1', 'mcp__auto-effort__effort_up', {}); await x.sessionEnd(); }
+    for (let flush = 0; flush < 3; flush += 1) { await x.tool('L1', 'mcp__thinking-harder__effort_up', {}); await x.sessionEnd(); }
     expect(notices()).toHaveLength(2);
   });
 
@@ -1749,7 +1959,7 @@ suite('plugin log adapter', () => {
     const x = engine(undefined, { slowWrite: true, env: { PLUGIN_LOG_DIR: '/fixture-logs' }, options: { floor: 'invalid' }, run: async () => ({ exitCode: 1, stdout: '', stderr: 'chmod: --: No such file or directory' }) });
     await x.sessionStart(); await x.sessionEnd();
     // No tick after session.end: the row the final flush queues is on disk when the session ends.
-    const text = x.files.get('/fixture-logs/auto-effort/decisions.sess1.subagent.jsonl') ?? '';
+    const text = x.files.get('/fixture-logs/thinking-harder/decisions.sess1.subagent.jsonl') ?? '';
     const failed = text.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((row) => row.event === 'plugin-log-failed');
     expect(failed).toHaveLength(1);
     expect(failed[0].error).toContain('chmod: --: No such file or directory');
@@ -1767,30 +1977,30 @@ suite('plugin log adapter', () => {
       return write(path, text);
     };
     const shown = () => x.logs.filter((line) => line.includes("sub-agents' decision log failed"));
-    const rows = async () => (await readRows(join(dir, 'auto-effort'), 'errors.jsonl')).filter((row) => row.event === 'decision-log-write-failed');
+    const rows = async () => (await readRows(join(dir, 'thinking-harder'), 'errors.jsonl')).filter((row) => row.event === 'decision-log-write-failed');
     await x.sessionStart();
     await x.spawned('Go.', 'L1', { subagentType: 'lead' });
     await x.step('L1', 'low', undefined, OPUS);
-    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThanOrEqual(1));
+    await until(async () => expect((await rows()).length).toBeGreaterThanOrEqual(1));
     await x.spawned('Go.', 'L2', { subagentType: 'lead' });
     await x.step('L2', 'low', undefined, OPUS);
-    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThanOrEqual(2));
+    await until(async () => expect((await rows()).length).toBeGreaterThanOrEqual(2));
     expect(shown()).toEqual(["writing the sub-agents' decision log failed: disk full"]);
-    expect((await rows()).every((row) => row.msg === "auto-effort: writing the sub-agents' decision log failed: disk full")).toBe(true);
+    expect((await rows()).every((row) => row.msg === "thinking-harder: writing the sub-agents' decision log failed: disk full")).toBe(true);
     const before = (await rows()).length;
     full = false;
     await x.spawned('Go.', 'L3', { subagentType: 'lead' });
     await x.step('L3', 'low', undefined, OPUS);
-    await vi.waitFor(() => expect(x.files.get(join(dir, 'auto-effort/decisions.sess1.subagent.jsonl')) ?? '').not.toBe(''));
+    await until(() => expect(x.files.get(join(dir, 'thinking-harder/decisions.sess1.subagent.jsonl')) ?? '').not.toBe(''));
     full = true;
     await x.spawned('Go.', 'L4', { subagentType: 'lead' });
     await x.step('L4', 'low', undefined, OPUS);
-    await vi.waitFor(async () => expect((await rows()).length).toBeGreaterThan(before));
+    await until(async () => expect((await rows()).length).toBeGreaterThan(before));
     expect(shown()).toHaveLength(2);
   });
 
   it('session.end still ends when the decision-log write fails and the screen door throws', async () => {
-    const path = '/fixture-logs/auto-effort/decisions.sess1.subagent.jsonl';
+    const path = '/fixture-logs/thinking-harder/decisions.sess1.subagent.jsonl';
     const x = engine(undefined, { uiThrows: true, broken: [path], files: { [path]: '' }, env: { PLUGIN_LOG_DIR: '/fixture-logs' } });
     await x.sessionStart();
     let ended = false;
@@ -1805,7 +2015,7 @@ suite('plugin log adapter', () => {
     const notice = x.logs.filter((line) => line.includes('plugin log'));
     // Both scopes write through one queue: one failing streak, one line.
     expect(notice).toHaveLength(1);
-    expect(notice[0]).toContain(mode === 'no-home' ? 'plugin log off: no PLUGIN_LOG_DIR and no HOME' : join(dir, 'auto-effort'));
+    expect(notice[0]).toContain(mode === 'no-home' ? 'plugin log off: no PLUGIN_LOG_DIR and no HOME' : join(dir, 'thinking-harder'));
     if (mode === 'no-process') expect(notice.some((line) => line.includes('process'))).toBe(true);
   });
 
@@ -1815,7 +2025,7 @@ suite('plugin log adapter', () => {
     const x = engine(undefined, { env, run: realRun, options: {} });
     x.$.env.get = async (key) => { if (key === name) throw undefined; return env[key]; };
     await x.sessionStart(); await x.sessionEnd();
-    const target = name === 'HOME' ? join(dir, 'levels/auto-effort') : join(dir, '.local/state/auto-effort/logs');
+    const target = name === 'HOME' ? join(dir, 'levels/thinking-harder') : join(dir, '.local/state/thinking-harder/logs');
     expect(await readRows(target, name === 'HOME' ? 'errors.jsonl' : 'warnings.jsonl')).toContainEqual(expect.objectContaining({ event: name === 'HOME' ? 'home-missing' : 'plugin-log-dir-unreadable', msg: expect.stringContaining('failed: undefined') }));
   });
 
@@ -1823,7 +2033,7 @@ suite('plugin log adapter', () => {
     const dir = await fresh();
     const x = engine(undefined, { env: { HOME: undefined, PLUGIN_LOG_DIR: dir }, run: realRun, options: {} });
     await x.sessionStart(); await x.sessionEnd();
-    expect((await readRows(join(dir, 'auto-effort'), 'warnings.jsonl')).filter((row) => row.event === 'home-missing').map((row) => row.msg)).toEqual(['auto-effort: HOME is not set; skipping ~/.claude/agents']);
+    expect((await readRows(join(dir, 'thinking-harder'), 'warnings.jsonl')).filter((row) => row.event === 'home-missing').map((row) => row.msg)).toEqual(['thinking-harder: HOME is not set; skipping ~/.claude/agents']);
   });
 
   it('logs unreadable pins, judge fallback and actual effort changes without decision packets', async () => {
@@ -1840,7 +2050,7 @@ suite('plugin log adapter', () => {
     x.$.state.get = async () => { throw new Error('pin store offline'); };
     expect(await x.step('unknown', 'medium')).toBe('medium');
     await x.sessionEnd();
-    const target = join(dir, 'auto-effort');
+    const target = join(dir, 'thinking-harder');
     expect(await readRows(target, 'errors.jsonl')).toContainEqual(expect.objectContaining({ event: 'pin-unreadable', level: 'error' }));
     expect(await readRows(target, 'errors.jsonl')).toContainEqual(expect.objectContaining({ event: 'judge-failed', level: 'error', where: 'src/subagent/control.ts#failed' }));
     expect(await readRows(target, 'info.jsonl')).toContainEqual(expect.objectContaining({ event: 'effort-steered', detail: { agent: 'L1', from: 'medium', to: 'high' } }));
@@ -1850,42 +2060,42 @@ suite('plugin log adapter', () => {
 });
 
 suite('environment variables', () => {
-  // Every option has its own AUTO_EFFORT_{OPTION} variable; a bad value names it in the first hook's report.
+  // Every option has its own THINKING_HARDER_{OPTION} variable; a bad value names it in the first hook's report.
   const BAD: Array<[name: string, bad: string]> = [
-    ['AUTO_EFFORT_FLOOR', 'sideways'],
-    ['AUTO_EFFORT_CEILING', 'sideways'],
-    ['AUTO_EFFORT_PARENT_TAG', 'maybe'],
-    ['AUTO_EFFORT_MODELS', 'not json'],
-    ['AUTO_EFFORT_JUDGE', 'maybe'],
-    ['AUTO_EFFORT_JUDGE_RAISE_AT', '101'],
-    ['AUTO_EFFORT_TRIPWIRES', 'bogus'],
-    ['AUTO_EFFORT_STRUGGLE_DECAY', '-1'],
-    ['AUTO_EFFORT_JUDGE_MODEL', 'two words'],
-    ['AUTO_EFFORT_JUDGE_EFFORT', 'ultra'],
-    ['AUTO_EFFORT_JUDGE_TIMEOUT_MS', '0'],
-    ['AUTO_EFFORT_BUTTONS', 'yes'],
-    ['AUTO_EFFORT_ANNOUNCE', 'yes'],
-    ['AUTO_EFFORT_TEST_COMMAND_PATTERNS', '["(unclosed"]'],
-    ['AUTO_EFFORT_READ_ONLY_COMMANDS', '["two words"]'],
-    ['AUTO_EFFORT_FAILURE_PATTERNS', '["(unclosed"]'],
-    ['AUTO_EFFORT_RED_WORDS', '["OK now"]'],
-    ['AUTO_EFFORT_GREEN_WORDS', '[1]'],
-    ['AUTO_EFFORT_AGENT_DIRS', '{"dir":"/x"}'],
-    ['AUTO_EFFORT_LOG_PACKETS', 'yes'],
+    ['THINKING_HARDER_FLOOR', 'sideways'],
+    ['THINKING_HARDER_CEILING', 'sideways'],
+    ['THINKING_HARDER_PARENT_TAG', 'maybe'],
+    ['THINKING_HARDER_MODELS', 'not json'],
+    ['THINKING_HARDER_JUDGE', 'maybe'],
+    ['THINKING_HARDER_JUDGE_RAISE_AT', '101'],
+    ['THINKING_HARDER_TRIPWIRES', 'bogus'],
+    ['THINKING_HARDER_STRUGGLE_DECAY', '-1'],
+    ['THINKING_HARDER_JUDGE_MODEL', 'two words'],
+    ['THINKING_HARDER_JUDGE_EFFORT', 'ultra'],
+    ['THINKING_HARDER_JUDGE_TIMEOUT_MS', '0'],
+    ['THINKING_HARDER_BUTTONS', 'yes'],
+    ['THINKING_HARDER_ANNOUNCE', 'yes'],
+    ['THINKING_HARDER_TEST_COMMAND_PATTERNS', '["(unclosed"]'],
+    ['THINKING_HARDER_READ_ONLY_COMMANDS', '["two words"]'],
+    ['THINKING_HARDER_FAILURE_PATTERNS', '["(unclosed"]'],
+    ['THINKING_HARDER_RED_WORDS', '["OK now"]'],
+    ['THINKING_HARDER_GREEN_WORDS', '[1]'],
+    ['THINKING_HARDER_AGENT_DIRS', '{"dir":"/x"}'],
+    ['THINKING_HARDER_LOG_PACKETS', 'yes'],
   ];
 
   it.each(BAD)('%s is read, and a bad value is reported by name with the default used', async (name, bad) => {
     const x = engine(new Map(), { env: { [name]: bad } });
     await x.sessionStart();
-    expect(x.logs.filter((line) => line.includes(`environment variable ${name} is ${JSON.stringify(bad)}`))).toHaveLength(name === 'AUTO_EFFORT_MODELS' ? 2 : 1);
+    expect(x.logs.filter((line) => line.includes(`environment variable ${name} is ${JSON.stringify(bad)}`))).toHaveLength(name === 'THINKING_HARDER_MODELS' ? 2 : 1);
     expect(x.logs.filter((line) => line.includes('option "')).every((line) => line.includes(name))).toBe(true);
   });
 
-  it('AUTO_EFFORT_BUTTONS decides whether the three tools register, over the buttons option', async () => {
-    const off = engine(new Map(), { env: { AUTO_EFFORT_BUTTONS: '0' }, options: { buttons: true } });
+  it('THINKING_HARDER_BUTTONS decides whether the three tools register, over the buttons option', async () => {
+    const off = engine(new Map(), { env: { THINKING_HARDER_BUTTONS: '0' }, options: { buttons: true } });
     await off.sessionStart();
     expect(off.registered.filter((spec) => spec.name !== 'set_effort')).toEqual([]);
-    const on = engine(new Map(), { env: { AUTO_EFFORT_BUTTONS: ' ' }, options: { buttons: true } });
+    const on = engine(new Map(), { env: { THINKING_HARDER_BUTTONS: ' ' }, options: { buttons: true } });
     await on.sessionStart();
     expect(on.registered.filter((spec) => spec.name !== 'set_effort').map((spec) => spec.name)).toEqual(['effort_up', 'effort_down', 'effort_auto', 'effort_ask', 'effort_grant']);
     const unset = engine(new Map(), { options: { buttons: false } });
@@ -1893,9 +2103,9 @@ suite('environment variables', () => {
     expect(unset.registered.filter((spec) => spec.name !== 'set_effort')).toEqual([]);
   });
 
-  it('AUTO_EFFORT_PARENT_TAG shapes the Agent tool description before any session start', async () => {
-    const honor = await engine(new Map(), { env: { AUTO_EFFORT_PARENT_TAG: 'honor' }, options: { parentTag: 'ignore' } }).describeTool('Agent', 'Spawns.');
-    const ignore = await engine(new Map(), { env: { AUTO_EFFORT_PARENT_TAG: 'ignore' } }).describeTool('Agent', 'Spawns.');
+  it('THINKING_HARDER_PARENT_TAG shapes the Agent tool description before any session start', async () => {
+    const honor = await engine(new Map(), { env: { THINKING_HARDER_PARENT_TAG: 'honor' }, options: { parentTag: 'ignore' } }).describeTool('Agent', 'Spawns.');
+    const ignore = await engine(new Map(), { env: { THINKING_HARDER_PARENT_TAG: 'ignore' } }).describeTool('Agent', 'Spawns.');
     expect(honor.description).not.toBe(ignore.description);
     expect((await engine(new Map(), { options: { parentTag: 'ignore' } }).describeTool('Agent', 'Spawns.')).description).toBe(ignore.description);
   });
@@ -1904,11 +2114,11 @@ suite('environment variables', () => {
     const x = engine(new Map(), { options: { buttons: false } });
     const read = x.$.env.get;
     x.$.env.get = async (name: string) => {
-      if (name === 'AUTO_EFFORT_BUTTONS') throw new Error('env denied');
+      if (name === 'THINKING_HARDER_BUTTONS') throw new Error('env denied');
       return read(name);
     };
     await x.sessionStart();
     expect(x.registered.filter((spec) => spec.name !== 'set_effort')).toEqual([]);
-    expect(x.logs).toContain('reading AUTO_EFFORT_BUTTONS failed: env denied; using the option or its default');
+    expect(x.logs).toContain('reading THINKING_HARDER_BUTTONS failed: env denied; using the option or its default');
   });
 });

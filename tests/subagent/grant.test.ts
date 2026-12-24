@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pickGrantee, type Spawned } from '../../plugins/auto-effort/src/subagent/grant.ts';
+import { pickGrantee, type Spawned } from '../../plugins/thinking-harder/src/subagent/grant.ts';
 
 const agent = (id: string, spawner: string, name?: string): Spawned => ({ id, type: 'lead', name, spawner, level: 'medium' });
 

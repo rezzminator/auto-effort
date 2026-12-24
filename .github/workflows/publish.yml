@@ -1,7 +1,7 @@
 name: publish
 
 # Merging the develop -> main pull request is the release: `publish` tags the
-# merge commit auto-effort--v{version} and creates the GitHub release from the
+# merge commit thinking-harder--v{version} and creates the GitHub release from the
 # version's CHANGELOG section. ci.yml gates the pull request before the merge;
 # this re-runs no test. No tag is pushed by hand.
 on:
@@ -17,22 +17,23 @@ jobs:
     name: publish
     if: github.event.action == 'closed' && github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: The tag is new
         id: tag
         run: |
-          v="$(node -p 'require("./plugins/auto-effort/.claude-plugin/plugin.json").version')"
+          v="$(node -p 'require("./plugins/thinking-harder/.claude-plugin/plugin.json").version')"
           case "$v" in *-*) echo "::error::$v is a pre-release; a merge into main publishes only a release version"; exit 1 ;; esac
-          tag="auto-effort--v$v"
+          tag="thinking-harder--v$v"
           rc=0
           git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null || rc=$?
           if [ "$rc" -eq 0 ]; then echo "::error::$tag already exists"; exit 1; fi
@@ -46,7 +47,7 @@ jobs:
           v_re=$(printf '%s' "$v" | sed 's/[.]/[.]/g')
           awk -v v="$v_re" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ || /^\[/ {f=0} f' CHANGELOG.md > notes.md
           test -s notes.md
-      - run: gh release create "$tag" --target "${{ github.event.pull_request.merge_commit_sha }}" --title "auto-effort $v" --notes-file notes.md
+      - run: gh release create "$tag" --target "${{ github.event.pull_request.merge_commit_sha }}" --title "thinking-harder $v" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
           tag: ${{ steps.tag.outputs.tag }}

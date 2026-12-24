@@ -15,5 +15,5 @@
       "claude-code": ["./types/claude-code.d.ts"]
     }
   },
-  "include": ["plugins/auto-effort/hooks", "plugins/auto-effort/src", "plugins/auto-effort/contract.d.ts", "types"]
+  "include": ["plugins/thinking-harder/hooks", "plugins/thinking-harder/src", "plugins/thinking-harder/contract.d.ts", "types"]
 }

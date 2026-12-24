@@ -3,14 +3,14 @@
   "description": "Tune reasoning levels — automatic main-chat tuning; set_effort, effort_up, effort_down and effort_auto choices; /effort pins; [effort: low|medium|high|xhigh|max] sub-agent launches with bounded failure escalation.",
   "owner": {
     "name": "rezzminator",
-    "url": "https://github.com/rezzminator/auto-effort"
+    "url": "https://github.com/rezzminator/thinking-harder"
   },
   "plugins": [
     {
-      "name": "auto-effort",
-      "source": "./plugins/auto-effort",
+      "name": "thinking-harder",
+      "source": "./plugins/thinking-harder",
       "description": "Tune reasoning levels — automatic main-chat tuning; set_effort, effort_up, effort_down and effort_auto choices; /effort pins; [effort: low|medium|high|xhigh|max] sub-agent launches with bounded failure escalation.",
-      "homepage": "https://github.com/rezzminator/auto-effort",
+      "homepage": "https://github.com/rezzminator/thinking-harder",
       "license": "MIT",
       "keywords": [
         "claude-code",
@@ -23,6 +23,11 @@
         "token-cost",
         "prompt-cache"
       ]
+    },
+    {
+      "name": "auto-effort",
+      "source": "./plugins/auto-effort",
+      "description": "auto-effort is now thinking-harder: installs thinking-harder@professor, keeps your options and uninstalls itself."
     }
   ]
 }

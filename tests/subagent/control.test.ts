@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { Controller, steers, type Action, type Outcome, type Setup } from '../../plugins/auto-effort/src/subagent/control.ts';
-import { TRIPWIRES, type Tripwire } from '../../plugins/auto-effort/src/subagent/judge.ts';
-import type { Effort } from '../../plugins/auto-effort/src/subagent/effort.ts';
-import { DEFAULTS } from '../../plugins/auto-effort/src/subagent/settings.ts';
-import { EMPTY_PERSISTED, Marks, markUnsafe } from '../../plugins/auto-effort/src/gate.ts';
+import { Controller, steers, type Action, type Outcome, type Setup } from '../../plugins/thinking-harder/src/subagent/control.ts';
+import { TRIPWIRES, type Tripwire } from '../../plugins/thinking-harder/src/subagent/judge.ts';
+import type { Effort } from '../../plugins/thinking-harder/src/subagent/effort.ts';
+import { DEFAULTS } from '../../plugins/thinking-harder/src/subagent/settings.ts';
+import { EMPTY_PERSISTED, Marks, markUnsafe } from '../../plugins/thinking-harder/src/gate.ts';
 
 const USAGE = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
 
@@ -103,7 +103,7 @@ describe('own test runs', () => {
     const out = c.onTestRun(FAIL);
     expect(c.level).toBe('high');
     expect(rows(out, 'mechanical')).toEqual([{ event: 'mechanical', tripwire: 'fail1', from: 'medium', to: 'high' }]);
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now high — a failing test run.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now high — a failing test run.');
   });
 
   it('R-5: the second failing run raises again up to the ceiling', () => {
@@ -739,9 +739,9 @@ describe('announcements', () => {
   it('queues one line per level change, handed over once', () => {
     const c = make({ judge: false });
     c.onTestRun(FAIL);
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now high — a failing test run.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now high — a failing test run.');
     c.onTestRun(FAIL);
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now xhigh — 2nd failing test run in a row.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now xhigh — 2nd failing test run in a row.');
     expect(c.takeAnnouncement()).toBeUndefined();
   });
 
@@ -759,7 +759,7 @@ describe('announcements', () => {
     c.onTestRun(FAIL);
     c.onTestRun(FAIL);
     c.onTestRun(PASS);
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now medium — the trouble is resolved, back to medium.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now medium — the trouble is resolved, back to medium.');
   });
 
   it('a press drops an undelivered line: its own result is the last word on the level (a step, a bound, effort_auto)', () => {
@@ -781,20 +781,20 @@ describe('announcements', () => {
     const c = make();
     fail2(c);
     c.onJudgeAnswer(1, '85 - cause unknown', 1, USAGE);
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now high — judge: cause unknown.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now high — judge: cause unknown.');
   });
 
   it('R-11: carries the landing line', () => {
     const c = make({ home: 'high', landing: ['lander'] });
     c.onSpawn({ childId: 'c1', type: 'lander' });
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now medium — landing, one step below your home level.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now medium — landing, one step below your home level.');
   });
 
   it('says "judge unavailable" after a failed call', () => {
     const c = make();
     fail2(c);
     c.onJudgeFailure(1, 'aborted');
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now high — judge unavailable, raised one step.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now high — judge unavailable, raised one step.');
   });
 
   it('says nothing for a change that leaves the level where it was, for a button press, or with announce off', () => {
@@ -1030,7 +1030,7 @@ describe('struggle decay', () => {
     const sent = quiet(c, 8).map((o) => o.send);
     expect(sent).toEqual(Array(8).fill('high'));
     expect(c.onRequest(MODEL, 'low').send).toBe('medium');
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now medium — no new trouble for 8 requests, your raised effort is back to medium; effort_up raises it again.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now medium — no new trouble for 8 requests, your raised effort is back to medium; effort_up raises it again.');
     expect(c.takeAnnouncement()).toBeUndefined();
     expect(c.held).toBe(false);
     expect(c.onRequest(MODEL, 'low').send).toBe('medium');
@@ -1088,7 +1088,7 @@ describe('the cache check', () => {
   const HOUR = 3_600_000;
   const CHECK = { ttlMs: 300_000, threshold: 0.9 };
   const cached = (read: number, write: number) => ({ input_tokens: 10, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write });
-  const HELD = (recheck: string) => `Not applied: auto-effort does not change effort on ${NOVA} (unsafe): changing it rewrites this model's prompt cache, so your effort stays at high. It checks again at ${recheck}.`;
+  const HELD = (recheck: string) => `Not applied: Thinking Harder does not change effort on ${NOVA} (unsafe): changing it rewrites this model's prompt cache, so your effort stays at high. It checks again at ${recheck}.`;
 
   /** A judge-off controller on NOVA over `marks`, on a clock the test moves; `request` sends one request and answers it 10 s later. */
   function rig(marks: Marks) {
@@ -1115,15 +1115,15 @@ describe('the cache check', () => {
         { kind: 'log', row: { event: 'gate', model: NOVA, status: 'unsafe', why: 'cache canary', ratio: 0.04, fails: 1 } },
       ],
       changed: NOVA,
-      warning: `auto-effort stopped changing effort on ${NOVA}: after the change from medium to high the cache read was 4.0% of what the previous request cached (the check wants 90%). It checks again at 2026-10-11T13:00:20.000Z. /auto-effort clear ${NOVA} turns it back on.`,
+      warning: `Thinking Harder stopped changing effort on ${NOVA}: after the change from medium to high the cache read was 4.0% of what the previous request cached (the check wants 90%). It checks again at 2026-10-11T13:00:20.000Z. /thinking-harder clear ${NOVA} turns it back on.`,
     });
     expect(marks.persisted.unsafe).toEqual({ [NOVA]: { at: '2026-10-11T12:00:20.000Z', ratio: 0.04, prevPrompt: 5010, cacheRead: 200, from: 'medium', to: 'high', fails: 1 } });
     // Held: a tripwire raises nothing, the effort tools are refused, the requests keep their effort.
     expect(rows(c.onTestRun(FAIL), 'tripwire')).toEqual([{ event: 'tripwire', tripwire: 'fail2', level: 'high', unsafe: true }]);
-    expect(c.onButton('down')).toEqual({ text: HELD('2026-10-11T13:00:20.000Z'), actions: [{ kind: 'log', row: { event: 'button-refused', direction: 'down', model: NOVA, status: 'unsafe' } }] });
+    expect(c.onButton('down')).toEqual({ text: HELD('2026-10-11T13:00:20.000Z'), refused: true, actions: [{ kind: 'log', row: { event: 'button-refused', direction: 'down', model: NOVA, status: 'unsafe' } }] });
     expect(c.onAuto().text).toBe(HELD('2026-10-11T13:00:20.000Z'));
-    expect(c.checkAsk('xhigh')).toEqual({ text: HELD('2026-10-11T13:00:20.000Z'), actions: [{ kind: 'log', row: { event: 'ask-refused', model: NOVA, status: 'unsafe' } }] });
-    expect(c.onGrant('xhigh', 'main')).toEqual({ text: HELD('2026-10-11T13:00:20.000Z').replace('your effort', "a1's effort"), actions: [{ kind: 'log', row: { event: 'grant-refused', model: NOVA, status: 'unsafe' } }] });
+    expect(c.checkAsk('xhigh')).toEqual({ text: HELD('2026-10-11T13:00:20.000Z'), refused: true, actions: [{ kind: 'log', row: { event: 'ask-refused', model: NOVA, status: 'unsafe' } }] });
+    expect(c.onGrant('xhigh', 'main')).toEqual({ text: HELD('2026-10-11T13:00:20.000Z').replace('your effort', "a1's effort"), refused: true, actions: [{ kind: 'log', row: { event: 'grant-refused', model: NOVA, status: 'unsafe' } }] });
     expect(c.held).toBe(false);
     // The trouble resolves during the wait: the level comes home, while the requests keep their effort to the wait's end.
     expect(rows(c.onTestRun(PASS), 'resolved')).toEqual([{ event: 'resolved', from: 'high', to: 'medium', requests: 1, why: 'resolved', unsafe: true }]);
@@ -1177,6 +1177,8 @@ describe('the cache check', () => {
     });
     expect(rows(c.onTestRun(FAIL), 'tripwire')).toEqual([{ event: 'tripwire', tripwire: 'fail1', level: 'medium', unsafe: true }]);
     expect(request(cached(5000, 100), 4).asked.send).toBe('medium');
+    const raised = make({ marks: new Marks(marked), now: () => AT, sent: 'xhigh' });
+    expect(raised.onRequest(NOVA, 'low', 6).send, 'taken up again after a reload').toBe('xhigh');
   });
 });
 
@@ -1196,12 +1198,27 @@ describe('effort_ask', () => {
   it('ask: sent, it changes no level and stays open: the same level again is refused, another may go', () => {
     const c = make();
     const out = c.onAskOpened('high', 'main');
-    expect(out.text).toBe('Asked: your request went to the loop that spawned you. Your effort stays at medium until it answers; keep working.');
+    expect(out.text).toBe('Asked: your request goes to the loop that spawned you. Your effort stays at medium until it answers; keep working.');
     expect(rows(out)).toEqual([{ event: 'ask', from: 'medium', asked: 'high', parent: 'main' }]);
     expect(c.level).toBe('medium');
     expect(c.held).toBe(false);
     expect(c.checkAsk('high')!.text).toBe('You already asked for high and your parent has not answered; nothing was sent. Your effort stays at medium; keep working.');
     expect(c.checkAsk('xhigh')).toBeUndefined();
+  });
+
+  it('ask: one that could not be delivered may be asked again, and owes the agent nothing once it is closed', () => {
+    const c = make();
+    c.onAskOpened('high', 'main');
+    c.onAskFailed('gone', 'send it yourself');
+    expect(c.takeAnnouncement()).toBe('send it yourself');
+    expect(c.checkAsk('high')).toBeUndefined();
+    c.onAskOpened('high', 'main');
+    expect(rows(c.checkAsk('high')!)).toEqual([{ event: 'ask-refused', asked: 'high', level: 'medium', why: 'open' }]);
+    c.onAskFailed('gone', 'send it yourself');
+    c.onGrant('high', 'main');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now high — your parent set it; it holds until you call effort_auto.');
+    c.onAskFailed('late', 'send it yourself');
+    expect(c.takeAnnouncement()).toBeUndefined();
   });
 
   it('ask: a level change by any rule closes the open ask; a press at a bound does not', () => {
@@ -1231,7 +1248,7 @@ describe('effort_grant', () => {
     expect(out.text).toBe("a1's effort is now high (its range medium..xhigh); it holds until the agent calls effort_auto or you grant auto. The agent reads the change on its next tool result.");
     expect(rows(out)).toEqual([{ event: 'grant', from: 'medium', to: 'high', by: 'P1', asked: 'high' }]);
     expect([c.level, c.base, c.held, c.asked]).toEqual(['high', 'high', true, undefined]);
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now high — your parent set it; it holds until you call effort_auto.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now high — your parent set it; it holds until you call effort_auto.');
     c.onTestRun(FAIL);
     expect(c.level).toBe('high');
   });
@@ -1260,7 +1277,7 @@ describe('effort_grant', () => {
     expect(out.text).toBe("a1's effort is back to high, its home level (its range medium..xhigh); the automatic rules steer it again.");
     expect(rows(out)).toEqual([{ event: 'grant', from: 'xhigh', to: 'high', by: 'main', auto: true, held: true }]);
     expect([c.level, c.base, c.held]).toEqual(['high', 'high', false]);
-    expect(c.takeAnnouncement()).toBe('auto-effort: your reasoning effort is now high — your parent handed it back to the automatic rules.');
+    expect(c.takeAnnouncement()).toBe('thinking-harder: your reasoning effort is now high — your parent handed it back to the automatic rules.');
     c.onTestRun(FAIL);
     expect(c.level).toBe('xhigh');
   });
